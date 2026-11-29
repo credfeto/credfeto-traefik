@@ -224,6 +224,10 @@ Port 457 is the Cloudflare Tunnel origin for `monitoring.markridgwell.com`, inte
 
 - `photos.markridgwell.com` → `http://192.168.150.154:2283` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 
+### Finance
+
+- `rotki.markridgwell.com` → `http://192.168.230.10:8084` (rotki; internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
+
 ### NuGet Registries
 
 - `api-nuget.markridgwell.com` → `https://192.168.200.100:5555`, `https://192.168.200.101:5555`, also available on port **449** (HTTP direct)
