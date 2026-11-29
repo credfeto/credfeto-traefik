@@ -506,6 +506,17 @@ http:
       middlewares:
         - internal-only
 
+    # rotki (crypto portfolio tracker) on the Finance VLAN. LAN only: its API
+    # has no brute-force protection on sign-in, so it must never be reachable
+    # through Cloudflare Tunnel.
+    rotki-router:
+      rule: "Host(`rotki.markridgwell.com`)"
+      service: rotki-service
+      entryPoints:
+        - web-general
+      middlewares:
+        - internal-only
+
     # Direct port routers (plain HTTP — TLS terminated by Cloudflare Tunnel)
     npm-direct-router:
       rule: "Host(`npm.markridgwell.com`)"
@@ -1117,6 +1128,15 @@ http:
       loadBalancer:
         servers:
           - url: "http://192.168.160.134:8083"
+
+    rotki-service:
+      loadBalancer:
+        healthCheck:
+          path: /
+          interval: 30s
+          timeout: 5s
+        servers:
+          - url: "http://192.168.230.10:8084"
 
   middlewares:
     memory-dev-strip:
