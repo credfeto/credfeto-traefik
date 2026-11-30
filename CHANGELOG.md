@@ -41,6 +41,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - memory (/dev, /netadmin MCP) and wiki routes to 192.168.150.30; needs MEMORY_* .env values
 - edge-familiar.markridgwell.com route to the Familiar webhook listener (port 8083), internal only
 ### Fixed
+- egress takes a lock and uses a unique temp file, so concurrent runs no longer FileNotFoundError
 - `./update` re-runs itself after `git pull`, so update script changes apply on the same run
 - DoT on 853 rejected Android Private DNS (ALPN `dot`); the router now uses a `dot` TLS option
 - YAML document start markers added to the compose, dynamic and static configs for ansible-lint
