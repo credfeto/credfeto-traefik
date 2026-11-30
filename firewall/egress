@@ -26,6 +26,7 @@ anything else only logs them ("prx-egress-unmatched: ", 30 a minute) and lets
 them through.
 """
 
+import fcntl
 import ipaddress
 import json
 import os
@@ -46,7 +47,9 @@ DYNAMIC_CONF = "/etc/traefik/dynamic_conf.yml"
 MIRRORLIST = "/etc/pacman.d/mirrorlist"
 
 # The fleet's DNS servers.
-DNS = [f"192.168.42.10{n}" for n in range(1, 7)] + [f"2a02:8010:61d5:42::10{n}" for n in range(1, 7)]
+DNS = [f"192.168.42.10{n}" for n in range(1, 7)] + [
+    f"2a02:8010:61d5:42::10{n}" for n in range(1, 7)
+]
 # Central logging (journald uploads to VictoriaLogs on monitoring.lan).
 LOGS = ["192.168.160.134"]
 # GitHub Pages / raw content / release assets (Fastly).
@@ -75,7 +78,17 @@ MIRROR_SLUG = "pacmir"
 # Internet over HTTPS: GitHub (git pull, plugin sources), Cloudflare (the
 # DNS API used for ACME DNS-01), Let's Encrypt, the Traefik plugin catalogue
 # and the Arch package sources.
-HTTPS_SETS = ["github", "ghnet", "cfnet", "chaotic", "pkgstats", "archwkd", "acme", "trplug", "pacmir"]
+HTTPS_SETS = [
+    "github",
+    "ghnet",
+    "cfnet",
+    "chaotic",
+    "pkgstats",
+    "archwkd",
+    "acme",
+    "trplug",
+    "pacmir",
+]
 # The Cloudflare tunnel (cloudflared, 7844 tcp/udp).
 TUNNEL_SETS = ["cfnet"]
 
@@ -83,6 +96,7 @@ NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
 def log(msg):
+    """Print a message to stderr with the egress prefix."""
     print(f"egress: {msg}", file=sys.stderr)
 
 
@@ -99,27 +113,37 @@ def split(nets):
     IPv4 network, each collapsed so overlapping entries cannot make nft reject
     the set."""
     v4 = [n for n in nets if n.version == 4]
-    v6 = [n for n in nets if n.version == 6 and n not in NAT64 and not n.subnet_of(NAT64)]
+    v6 = [
+        n
+        for n in nets
+        if n.version == 6 and n not in NAT64 and not n.subnet_of(NAT64)
+    ]
     v6 += [nat64(n) for n in v4]
-    return list(ipaddress.collapse_addresses(v4)), list(ipaddress.collapse_addresses(v6))
+    return (
+        list(ipaddress.collapse_addresses(v4)),
+        list(ipaddress.collapse_addresses(v6)),
+    )
 
 
 def resolve(name):
+    """Every address NAME resolves to, sorted."""
     infos = socket.getaddrinfo(name, 443, proto=socket.IPPROTO_TCP)
     return sorted({info[4][0] for info in infos})
 
 
 def load_cache():
+    """The last resolved addresses, or {} when there are none."""
     try:
-        with open(CACHE_FILE) as f:
+        with open(CACHE_FILE, encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return {}
 
 
 def read_ranges(path):
+    """The networks listed in PATH, one per line, # starting a comment."""
     nets = []
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.split("#", 1)[0].strip()
             if line:
@@ -128,10 +152,14 @@ def read_ranges(path):
 
 
 def resolve_cached(name, cached):
+    """NAME's addresses, or CACHED when it does not resolve right now."""
     try:
         return resolve(name)
     except OSError as e:
-        log(f"{name} did not resolve ({e}); keeping the {len(cached)} cached address(es)")
+        log(
+            f"{name} did not resolve ({e}); "
+            f"keeping the {len(cached)} cached address(es)"
+        )
         return cached
 
 
@@ -139,7 +167,7 @@ def mirror_hosts():
     """The host of every Server line in MIRRORLIST (http or https)."""
     hosts = set()
     try:
-        with open(MIRRORLIST) as f:
+        with open(MIRRORLIST, encoding="utf-8") as f:
             for line in f:
                 m = re.match(r"\s*Server\s*=\s*https?://([^/:]+)", line)
                 if m:
@@ -164,9 +192,18 @@ def gather_sets():
     cached_mirrors = cache.get(MIRROR_SLUG, {})
     if not isinstance(cached_mirrors, dict):
         cached_mirrors = {}
-    mirrors = {host: resolve_cached(host, cached_mirrors.get(host, [])) for host in mirror_hosts()}
+    mirrors = {
+        host: resolve_cached(host, cached_mirrors.get(host, []))
+        for host in mirror_hosts()
+    }
     resolved[MIRROR_SLUG] = mirrors
-    sets[MIRROR_SLUG] = split([ipaddress.ip_network(a) for addrs in mirrors.values() for a in addrs])
+    sets[MIRROR_SLUG] = split(
+        [
+            ipaddress.ip_network(a)
+            for addrs in mirrors.values()
+            for a in addrs
+        ]
+    )
     for slug, filename in RANGES.items():
         path = os.path.join(RANGES_DIR, filename)
         try:
@@ -175,20 +212,33 @@ def gather_sets():
             log(f"{path} unreadable ({e}); {slug} is empty")
             sets[slug] = ([], [])
     os.makedirs(STATE_DIR, exist_ok=True)
-    tmp = CACHE_FILE + ".tmp"
-    with open(tmp, "w") as f:
+    # Unique temp name: a fixed ".tmp" let two concurrent runs replace each
+    # other's file and fail with FileNotFoundError.
+    fd, tmp = tempfile.mkstemp(dir=STATE_DIR, suffix=".json")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(resolved, f, indent=1, sort_keys=True)
     os.replace(tmp, CACHE_FILE)
     return sets
 
 
 def default_gateways():
+    """The non-link-local default gateways, IPv4 and IPv6."""
     gws = []
     for fam in ("-4", "-6"):
-        out = subprocess.run(["ip", fam, "route", "show", "default"], capture_output=True, text=True).stdout
+        out = subprocess.run(
+            ["ip", fam, "route", "show", "default"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
         for line in out.splitlines():
             words = line.split()
-            if len(words) > 2 and words[0] == "default" and words[1] == "via" and not words[2].startswith("fe80:"):
+            if (
+                len(words) > 2
+                and words[0] == "default"
+                and words[1] == "via"
+                and not words[2].startswith("fe80:")
+            ):
                 gws.append(words[2])
     if not gws:
         log("no default gateway; NTP to the router is not allowed")
@@ -202,11 +252,13 @@ def addr_rules(addrs, match):
     for fam, kw in ((4, "ip"), (6, "ip6")):
         fam_nets = [str(n) for n in nets if n.version == fam]
         if fam_nets:
-            rules.append(f"{kw} daddr {{ {', '.join(fam_nets)} }} {match} accept")
+            joined = ", ".join(fam_nets)
+            rules.append(f"{kw} daddr {{ {joined} }} {match} accept")
     return rules
 
 
 def set_rules(slugs, sets, match):
+    """One rule per family for each named address set that has entries."""
     rules = []
     for slug in slugs:
         v4, v6 = sets[slug]
@@ -217,7 +269,8 @@ def set_rules(slugs, sets, match):
     return rules
 
 
-def chain(name, hook, pre, allows, log_prefix, enforce):
+def chain(name, hook, rules, log_prefix, enforce):
+    """A base chain: replies, then RULES, then log (and drop if enforcing)."""
     lines = [
         f"\tchain {name} {{",
         f"\t\ttype filter hook {hook} priority filter - 10; policy accept;",
@@ -226,15 +279,18 @@ def chain(name, hook, pre, allows, log_prefix, enforce):
         "\t\tct state established,related accept",
         "\t\tct state invalid drop" if enforce else "",
     ]
-    lines += [f"\t\t{r}" for r in pre + allows]
-    lines.append(f'\t\tlimit rate 30/minute log prefix "{log_prefix}: " level info')
+    lines += [f"\t\t{r}" for r in rules]
+    lines.append(
+        f'\t\tlimit rate 30/minute log prefix "{log_prefix}: " level info'
+    )
     if enforce:
         lines.append("\t\tdrop")
     lines.append("\t}")
-    return [l for l in lines if l]
+    return [line for line in lines if line]
 
 
 def ip_literal(host):
+    """HOST as a normalised address, or None when it is not an address."""
     try:
         return str(ipaddress.ip_address(host))
     except ValueError:
@@ -249,10 +305,13 @@ def backend_targets():
     addresses) are skipped: every backend here is an address. Exits, leaving
     the loaded table alone, when the config is missing or lists no backend."""
     try:
-        with open(DYNAMIC_CONF) as f:
+        with open(DYNAMIC_CONF, encoding="utf-8") as f:
             text = f.read()
     except OSError as e:
-        sys.exit(f"egress: {DYNAMIC_CONF} unreadable ({e}); run ../update first. Previous ruleset left in place")
+        sys.exit(
+            f"egress: {DYNAMIC_CONF} unreadable ({e}); run ../update first. "
+            "Previous ruleset left in place"
+        )
     targets = set()
     for scheme, hostport in re.findall(r'url:\s*"([a-z]+)://([^"/]+)', text):
         port = 443 if scheme == "https" else 80
@@ -273,11 +332,22 @@ def backend_targets():
         if addr:
             targets.add((addr, int(port)))
     if not targets:
-        sys.exit(f"egress: no backend URLs found in {DYNAMIC_CONF}; previous ruleset left in place")
-    return sorted(targets, key=lambda t: (t[1], ipaddress.ip_address(t[0]).version, ipaddress.ip_address(t[0])))
+        sys.exit(
+            f"egress: no backend URLs found in {DYNAMIC_CONF}; "
+            "previous ruleset left in place"
+        )
+    return sorted(
+        targets,
+        key=lambda t: (
+            t[1],
+            ipaddress.ip_address(t[0]).version,
+            ipaddress.ip_address(t[0]),
+        ),
+    )
 
 
 def backend_rules():
+    """Rules allowing every backend, grouped by port."""
     by_port = {}
     for addr, port in backend_targets():
         by_port.setdefault(port, []).append(addr)
@@ -288,14 +358,23 @@ def backend_rules():
 
 
 def render(sets, enforce):
-    out = [f"table inet {TABLE}", f"delete table inet {TABLE}", f"table inet {TABLE} {{"]
+    """The whole table as an nft -f script that replaces it atomically."""
+    out = [
+        f"table inet {TABLE}",
+        f"delete table inet {TABLE}",
+        f"table inet {TABLE} {{",
+    ]
     for slug, (v4, v6) in sorted(sets.items()):
-        for suffix, kind, nets in (("v4", "ipv4_addr", v4), ("v6", "ipv6_addr", v6)):
+        for suffix, kind, nets in (
+            ("v4", "ipv4_addr", v4),
+            ("v6", "ipv6_addr", v6),
+        ):
             if not nets:
                 continue
             out.append(f"\tset {slug}_{suffix} {{")
             out.append(f"\t\ttype {kind}; flags interval;")
-            out.append(f"\t\telements = {{ {', '.join(str(n) for n in nets)} }}")
+            elements = ", ".join(str(n) for n in nets)
+            out.append(f"\t\telements = {{ {elements} }}")
             out.append("\t}")
 
     dns = "meta l4proto { tcp, udp } th dport 53"
@@ -316,32 +395,45 @@ def render(sets, enforce):
     # Every backend Traefik routes to, so a new route works as soon as
     # ../update renders it.
     host_allows += backend_rules()
-    host_allows += set_rules(TUNNEL_SETS, sets, "meta l4proto { tcp, udp } th dport 7844")
+    host_allows += set_rules(
+        TUNNEL_SETS, sets, "meta l4proto { tcp, udp } th dport 7844"
+    )
     host_allows += set_rules(HTTPS_SETS, sets, "tcp dport 443")
     host_allows += addr_rules(FASTLY, "tcp dport 443")
-    out += chain("host_out", "output", ['oifname "lo" accept'], host_allows, f"{PREFIX}-unmatched", enforce)
+    out += chain(
+        "host_out",
+        "output",
+        ['oifname "lo" accept'] + host_allows,
+        f"{PREFIX}-unmatched",
+        enforce,
+    )
     out.append("}")
     return "\n".join(out) + "\n"
 
 
 def loaded():
+    """The loaded ruleset text, or None when the table is not loaded."""
     try:
-        with open(LOADED_FILE) as f:
+        with open(LOADED_FILE, encoding="utf-8") as f:
             text = f.read()
     except OSError:
         return None
     # The table can be gone even though the file is current (after a reboot,
     # or someone flushing the ruleset).
-    if subprocess.run(["nft", "list", "table", "inet", TABLE], capture_output=True).returncode != 0:
+    listed = subprocess.run(
+        ["nft", "list", "table", "inet", TABLE],
+        capture_output=True,
+        check=False,
+    )
+    if listed.returncode != 0:
         return None
     return text
 
 
-def main():
-    if os.geteuid() != 0:
-        sys.exit("egress: must run as root")
+def apply_ruleset():
+    """Render the table and load it if it differs from the loaded one."""
     try:
-        with open(ENFORCE_FILE) as f:
+        with open(ENFORCE_FILE, encoding="utf-8") as f:
             enforce = f.read().strip() == "true"
     except OSError:
         enforce = False
@@ -349,20 +441,44 @@ def main():
     if text == loaded():
         return
     fd, path = tempfile.mkstemp(dir=STATE_DIR, suffix=".nft")
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
     # Check first, so a bad ruleset never touches the loaded one; the load
     # itself is one transaction as well.
-    check = subprocess.run(["nft", "-c", "-f", path], capture_output=True, text=True)
+    check = subprocess.run(
+        ["nft", "-c", "-f", path], capture_output=True, text=True, check=False
+    )
     if check.returncode != 0:
         os.unlink(path)
-        sys.exit(f"egress: ruleset rejected, previous one left in place:\n{check.stderr}")
-    load = subprocess.run(["nft", "-f", path], capture_output=True, text=True)
+        sys.exit(
+            "egress: ruleset rejected, previous one left in place:\n"
+            f"{check.stderr}"
+        )
+    load = subprocess.run(
+        ["nft", "-f", path], capture_output=True, text=True, check=False
+    )
     if load.returncode != 0:
         os.unlink(path)
-        sys.exit(f"egress: load failed, previous ruleset left in place:\n{load.stderr}")
+        sys.exit(
+            "egress: load failed, previous ruleset left in place:\n"
+            f"{load.stderr}"
+        )
     os.replace(path, LOADED_FILE)
-    log(f"loaded table inet {TABLE} ({'enforcing' if enforce else 'observation mode'})")
+    mode = "enforcing" if enforce else "observation mode"
+    log(f"loaded table inet {TABLE} ({mode})")
+
+
+def main():
+    """Entry point: as root, apply the ruleset with runs serialised."""
+    if os.geteuid() != 0:
+        sys.exit("egress: must run as root")
+    # The refresh timer and the firewall sync can start in the same second;
+    # serialise runs so they don't race over the cache and the loaded table.
+    os.makedirs(STATE_DIR, exist_ok=True)
+    lock_path = os.path.join(STATE_DIR, "egress.lock")
+    with open(lock_path, "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        apply_ruleset()
 
 
 if __name__ == "__main__":
