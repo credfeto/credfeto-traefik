@@ -18,11 +18,11 @@
 # allowed, re-read on every refresh, so a new route works as soon as
 # ../update renders it.
 #
-# PROXY_FIREWALL_ENFORCE=true in ../.env is the single enforcement knob:
-# unmatched new connections are dropped. Otherwise (the default) they still
-# flow and are only logged with the prefix "prx-egress-unmatched: ". The same
-# rules serve both modes: run in observation mode, check the log for anything
-# legitimate, then enforce.
+# PROXY_FIREWALL_ENFORCE in ../.env is the single enforcement knob. Unset (the
+# default) or anything other than "false" enforces: unmatched new connections
+# are logged with the prefix "prx-egress-unmatched: " and then dropped.
+# PROXY_FIREWALL_ENFORCE=false is the explicit opt-out (observation mode): the
+# same rules apply, but unmatched connections are only logged.
 
 set -eu
 
@@ -52,9 +52,9 @@ env_value() {
     grep -E "^[[:space:]]*$1[[:space:]]*=" "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/^"//;s/"$//'
 }
 
-ENFORCE="false"
-if [ "$(env_value PROXY_FIREWALL_ENFORCE)" = "true" ]; then
-    ENFORCE="true"
+ENFORCE="true"
+if [ "$(env_value PROXY_FIREWALL_ENFORCE)" = "false" ]; then
+    ENFORCE="false"
 fi
 
 # firewall/egress reads the backends from here on every run.
@@ -67,12 +67,11 @@ fi
 # firewalld.
 if command -v firewall-cmd > /dev/null 2>&1 && firewall-cmd --state > /dev/null 2>&1; then
     RETIRED=false
-    for POLICY in prx-egress; do
-        if firewall-cmd --permanent --info-policy="${POLICY}" > /dev/null 2>&1; then
-            firewall-cmd --permanent --delete-policy="${POLICY}" > /dev/null || die "Failed to delete policy ${POLICY}"
-            RETIRED=true
-        fi
-    done
+    POLICY=prx-egress
+    if firewall-cmd --permanent --info-policy="${POLICY}" > /dev/null 2>&1; then
+        firewall-cmd --permanent --delete-policy="${POLICY}" > /dev/null || die "Failed to delete policy ${POLICY}"
+        RETIRED=true
+    fi
     for IPSET in $(firewall-cmd --permanent --get-ipsets); do
         case "${IPSET}" in
             prx-egress-*)
