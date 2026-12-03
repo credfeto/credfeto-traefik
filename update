@@ -109,10 +109,16 @@ CLOUDFLARE_EMAIL="${CLOUDFLARE_EMAIL}" envsubst '${CLOUDFLARE_EMAIL}' \
     < traefik.template.yml > "${rendered_traefik_yml}" \
     || die "Failed to render traefik.yml"
 
-traefik_restart_needed=0
+# Restarts are recorded as marker files, so a run that dies (or a restart
+# that fails) still leaves them pending, and the next run does them.
+restart_state_dir=/var/lib/credfeto-traefik
+mkdir -p "${restart_state_dir}" || die "Failed to create ${restart_state_dir}"
+mark_restart() {
+    : > "${restart_state_dir}/restart-pending-$1" || die "Failed to record a pending restart of $1"
+}
 if [ ! -f /etc/traefik/traefik.yml ] || ! cmp -s "${rendered_traefik_yml}" /etc/traefik/traefik.yml; then
     cp "${rendered_traefik_yml}" /etc/traefik/traefik.yml || die "Failed to install traefik.yml"
-    traefik_restart_needed=1
+    mark_restart traefik.service
 fi
 rm -f "${rendered_traefik_yml}"
 
@@ -161,7 +167,7 @@ rendered_override=$(mktemp)
 printf '[Service]\nEnvironmentFile=%s/.env\nWorkingDirectory=/var/lib/traefik\nReadWritePaths=/var/lib/traefik\nEnvironment=CLOUDFLARE_PROPAGATION_TIMEOUT=600\n' "${repo_dir}" > "${rendered_override}"
 if [ ! -f "${override_conf}" ] || ! cmp -s "${rendered_override}" "${override_conf}"; then
     cp "${rendered_override}" "${override_conf}" || die "Failed to install traefik.service override"
-    traefik_restart_needed=1
+    mark_restart traefik.service
 fi
 rm -f "${rendered_override}"
 
@@ -182,13 +188,33 @@ install_dropin() {
 }
 
 info "Installing systemd sandbox drop-ins..."
-if [ "$(install_dropin traefik.service)" = "1" ]; then
-    traefik_restart_needed=1
+for unit in traefik.service cloudflared.service; do
+    if [ "$(install_dropin "${unit}")" = "1" ]; then
+        mark_restart "${unit}"
+    fi
+done
+# A hand-made hot-fix for the cloudflared token (3 Dec); the repo drop-in
+# above now carries the same lines.
+if [ -f /etc/systemd/system/cloudflared.service.d/zz-token-credential.conf ]; then
+    rm -f /etc/systemd/system/cloudflared.service.d/zz-token-credential.conf \
+        || die "Failed to remove the old cloudflared token drop-in"
+    mark_restart cloudflared.service
 fi
-cloudflared_restart_needed=$(install_dropin cloudflared.service)
 
 # 7. Bootstrap the cloudflared tunnel service (one-time; the token is baked
 #    into its generated unit/config, not re-read from .env on every run)
+# The sandbox drop-in reads the token from /etc/cloudflared/token whatever
+# the generated unit does, so make sure the file exists (root only).
+if [ ! -s /etc/cloudflared/token ]; then
+    info "Writing the cloudflared token file..."
+    CLOUDFLARE_TUNNEL_TOKEN=$(grep -E "^CLOUDFLARE_TUNNEL_TOKEN=" .env | cut -d '=' -f2-)
+    [ -n "${CLOUDFLARE_TUNNEL_TOKEN}" ] || die "CLOUDFLARE_TUNNEL_TOKEN is not set in .env"
+    mkdir -p /etc/cloudflared || die "Failed to create /etc/cloudflared"
+    (umask 077 && printf '%s' "${CLOUDFLARE_TUNNEL_TOKEN}" > /etc/cloudflared/token) \
+        || die "Failed to write /etc/cloudflared/token"
+    chmod 600 /etc/cloudflared/token || die "Failed to set permissions on /etc/cloudflared/token"
+    mark_restart cloudflared.service
+fi
 if [ ! -f /etc/systemd/system/cloudflared.service ]; then
     info "Installing cloudflared tunnel service..."
     CLOUDFLARE_TUNNEL_TOKEN=$(grep -E "^CLOUDFLARE_TUNNEL_TOKEN=" .env | cut -d '=' -f2-)
@@ -274,19 +300,25 @@ fi
 info "Configuring the egress firewall..."
 "${repo_dir}/firewall/configure" || die "Failed to configure the egress firewall"
 
-# 9. Start/enable the services, restarting traefik only if its static config
-#    or environment actually changed
+# 9. Start/enable the services, then do every pending restart (recorded above,
+#    or left over from an earlier run that failed). One failure does not stop
+#    the others: a failed cloudflared restart must not leave traefik on its
+#    old settings. The run fails at the end if anything did.
 systemctl daemon-reload || die "Failed to reload systemd units"
-systemctl enable --now cloudflared.service || die "Failed to enable/start cloudflared"
-if [ "${cloudflared_restart_needed}" = "1" ]; then
-    info "cloudflared sandbox changed - restarting..."
-    systemctl restart cloudflared.service || die "Failed to restart cloudflared"
-fi
-if [ "${traefik_restart_needed}" -eq 1 ]; then
-    info "Restarting traefik (config changed)..."
-    systemctl enable --now traefik.service || die "Failed to enable/start traefik"
-    systemctl restart traefik.service || die "Failed to restart traefik"
-else
-    systemctl enable --now traefik.service || die "Failed to enable/start traefik"
-fi
+failed_units=""
+for unit in cloudflared.service traefik.service; do
+    if ! systemctl enable --now "${unit}"; then
+        failed_units="${failed_units} ${unit}"
+        continue
+    fi
+    if [ -f "${restart_state_dir}/restart-pending-${unit}" ]; then
+        info "Restarting ${unit} (config or sandbox changed)..."
+        if systemctl restart "${unit}"; then
+            rm -f "${restart_state_dir}/restart-pending-${unit}"
+        else
+            failed_units="${failed_units} ${unit}"
+        fi
+    fi
+done
+[ -z "${failed_units}" ] || die "Failed to start or restart:${failed_units} (pending restarts are kept for the next run)"
 success "Done"
