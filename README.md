@@ -53,7 +53,7 @@ LAN_IPV6_PREFIX=2a02:8010:61d5::/48
 | -------- | -------- | ------- | ------- |
 | `CLOUDFLARE_EMAIL` | Yes | `traefik` | Templated into `traefik.yml`'s `certificatesResolvers.letsencrypt.acme.email` for Let's Encrypt registration. |
 | `CF_DNS_API_TOKEN` | Yes | `traefik` | Cloudflare DNS API token used by the ACME DNS challenge provider; read live from `.env` via `traefik.service`'s `EnvironmentFile=`. |
-| `CLOUDFLARE_TUNNEL_TOKEN` | Yes | `cloudflared` | Consumed once by `cloudflared service install` when `./update` first bootstraps the tunnel service; not re-read afterwards. |
+| `CLOUDFLARE_TUNNEL_TOKEN` | Yes | `cloudflared` | Used by `cloudflared service install` when `./update` first bootstraps the tunnel service, and written to `/etc/cloudflared/token` (root only) when that file is missing. |
 | `MEMORY_DEV_TOKEN` | Yes | `./update` | Bearer token for the `memory.markridgwell.com/dev` space. Requests must include `Authorization: Bearer <value>`. Generate with `openssl rand -hex 32`. |
 | `MEMORY_NETADMIN_TOKEN` | Yes | `./update` | Bearer token for the `memory.markridgwell.com/netadmin` space. Requests must include `Authorization: Bearer <value>`. Generate with `openssl rand -hex 32`. |
 | `MEMORY_WIKI_USERS` | Yes | `./update` | Basic auth user for `wiki.markridgwell.com`. One `htpasswd -nbB mark '<password>'` line, with single `$` characters and no quotes; holds one user only. |
@@ -76,14 +76,18 @@ rules, bootstraps the cloudflared tunnel service on first run, and enables/start
 
 `./update` installs a systemd drop-in for each service from this repository,
 `systemd/traefik.service.d/hardening.conf` and `systemd/cloudflared.service.d/hardening.conf`,
-into `/etc/systemd/system/<unit>.d/`. It restarts a service only when its drop-in changed.
+into `/etc/systemd/system/<unit>.d/`. It restarts a service only when its config or drop-in
+changed. Each needed restart is recorded in `/var/lib/credfeto-traefik/restart-pending-<unit>`
+first, so a run that fails part-way, or a restart that fails, leaves it pending for the next
+run; one service failing to restart does not stop the other from restarting.
 
 - `traefik` keeps the packaged unit's `User=traefik`, `ProtectSystem=strict` and `ReadWritePaths`,
   and gains `NoNewPrivileges`, a capability set of `CAP_NET_BIND_SERVICE` only, kernel, clock,
   hostname and device protections, a `@system-service` system call filter and `UMask=0077`.
-- `cloudflared` runs as a dynamic user with no capabilities and the same protections. Its unit
-  comes from `cloudflared service install`, which carries the tunnel token on the `ExecStart`
-  line, so it needs no files of its own.
+- `cloudflared` runs as a dynamic user with no capabilities and the same protections. The
+  tunnel token stays in the root-only `/etc/cloudflared/token` (`./update` writes it from
+  `CLOUDFLARE_TUNNEL_TOKEN` when it is missing); systemd passes it in as a credential
+  (`LoadCredential=token:`), and the drop-in replaces `ExecStart` to read it from there.
 
 Exposure scores from `systemd-analyze security --offline=true` on the merged units:
 
