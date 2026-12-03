@@ -72,6 +72,30 @@ installs pacman hooks that restart each service on its own package upgrade, gene
 `traefik.yml` and `dynamic_conf.yml` from their templates, sets up ACME storage and firewall
 rules, bootstraps the cloudflared tunnel service on first run, and enables/starts both services.
 
+## Service sandbox
+
+`./update` installs a systemd drop-in for each service from this repository,
+`systemd/traefik.service.d/hardening.conf` and `systemd/cloudflared.service.d/hardening.conf`,
+into `/etc/systemd/system/<unit>.d/`. It restarts a service only when its drop-in changed.
+
+- `traefik` keeps the packaged unit's `User=traefik`, `ProtectSystem=strict` and `ReadWritePaths`,
+  and gains `NoNewPrivileges`, a capability set of `CAP_NET_BIND_SERVICE` only, kernel, clock,
+  hostname and device protections, a `@system-service` system call filter and `UMask=0077`.
+- `cloudflared` runs as a dynamic user with no capabilities and the same protections. Its unit
+  comes from `cloudflared service install`, which carries the tunnel token on the `ExecStart`
+  line, so it needs no files of its own.
+
+Exposure scores from `systemd-analyze security --offline=true` on the merged units:
+
+| Unit | Before | After |
+| --- | --- | --- |
+| `traefik.service` | 7.6 EXPOSED | 1.5 OK |
+| `cloudflared.service` | 9.4 UNSAFE | 1.3 OK |
+
+Check the live result with `systemd-analyze security traefik.service cloudflared.service`, and
+look for denials with `journalctl -u traefik -u cloudflared -b`. If a plugin fails under
+`MemoryDenyWriteExecute`, remove that line from the traefik drop-in and re-run `./update`.
+
 ## Configuration files
 
 | File | Purpose |
