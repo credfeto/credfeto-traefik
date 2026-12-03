@@ -165,6 +165,28 @@ if [ ! -f "${override_conf}" ] || ! cmp -s "${rendered_override}" "${override_co
 fi
 rm -f "${rendered_override}"
 
+# Sandbox drop-ins kept in this repository (systemd/<unit>.d/hardening.conf).
+# install_dropin <unit> copies the file only when it differs and prints 1 when
+# it changed it (0 otherwise), so the caller can restart just that service.
+install_dropin() {
+    unit=$1
+    src="${repo_dir}/systemd/${unit}.d/hardening.conf"
+    dst="/etc/systemd/system/${unit}.d/hardening.conf"
+    mkdir -p "/etc/systemd/system/${unit}.d" || die "Failed to create ${unit}.d"
+    if [ -f "${dst}" ] && cmp -s "${src}" "${dst}"; then
+        echo 0
+        return
+    fi
+    cp "${src}" "${dst}" || die "Failed to install ${unit} hardening drop-in"
+    echo 1
+}
+
+info "Installing systemd sandbox drop-ins..."
+if [ "$(install_dropin traefik.service)" = "1" ]; then
+    traefik_restart_needed=1
+fi
+cloudflared_restart_needed=$(install_dropin cloudflared.service)
+
 # 7. Bootstrap the cloudflared tunnel service (one-time; the token is baked
 #    into its generated unit/config, not re-read from .env on every run)
 if [ ! -f /etc/systemd/system/cloudflared.service ]; then
@@ -256,6 +278,10 @@ info "Configuring the egress firewall..."
 #    or environment actually changed
 systemctl daemon-reload || die "Failed to reload systemd units"
 systemctl enable --now cloudflared.service || die "Failed to enable/start cloudflared"
+if [ "${cloudflared_restart_needed}" = "1" ]; then
+    info "cloudflared sandbox changed - restarting..."
+    systemctl restart cloudflared.service || die "Failed to restart cloudflared"
+fi
 if [ "${traefik_restart_needed}" -eq 1 ]; then
     info "Restarting traefik (config changed)..."
     systemctl enable --now traefik.service || die "Failed to enable/start traefik"
