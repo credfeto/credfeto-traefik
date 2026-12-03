@@ -58,7 +58,7 @@ LAN_IPV6_PREFIX=2a02:8010:61d5::/48
 | `MEMORY_NETADMIN_TOKEN` | Yes | `./update` | Bearer token for the `memory.markridgwell.com/netadmin` space. Requests must include `Authorization: Bearer <value>`. Generate with `openssl rand -hex 32`. |
 | `MEMORY_WIKI_USERS` | Yes | `./update` | Basic auth user for `wiki.markridgwell.com`. One `htpasswd -nbB mark '<password>'` line, with single `$` characters and no quotes; holds one user only. |
 | `LAN_IPV6_PREFIX` | Yes | `./update` | The LAN's ISP-assigned global IPv6 prefix (e.g. `2a02:8010:61d5::/48`). `./update` uses it for both the firewall rules and the `internal-only` middleware's `sourceRange`, so a renumbering is a single edit followed by re-running `./update`. |
-| `PROXY_FIREWALL_ENFORCE` | No | `firewall/configure` | `true` makes the egress firewall drop anything it does not allow. Unset or anything else is observation mode (log only). See "Egress firewall". |
+| `PROXY_FIREWALL_ENFORCE` | No | `firewall/configure` | Unset (the default) or anything other than `false` makes the egress firewall log and then drop anything it does not allow. `false` is observation mode (log only). See "Egress firewall". |
 | `MCP_FUNFAIR_AUTH_TOKEN` | No | `./update` | Bearer token for `monitoring.markridgwell.com/mcp-funfair`, the same variable name and value as on the monitoring VM. Requests must include `Authorization: Bearer <value>`. Unset or empty, `./update` uses a random token, so the route stays closed. Generate with `openssl rand -hex 32`. |
 
 ### 2. Start Traefik
@@ -180,13 +180,13 @@ What the proxy may connect to:
 
 `proxy-egress-refresh.timer` rebuilds the table 30 seconds after boot and then every 10 minutes: it re-reads the backends from `/etc/traefik/dynamic_conf.yml` and the mirrors from `/etc/pacman.d/mirrorlist`, resolves the names without a stable address (a name that does not resolve keeps its last good addresses), reads GitHub's and Cloudflare's published ranges (`firewall/github-egress-ranges` and `firewall/cloudflare-egress-ranges`), and only loads the table when it differs from the loaded one. The whole table, address sets included, is replaced in a single `nft -f` transaction: a refresh never makes firewalld reload, and a ruleset that fails to load leaves the previous one in place. firewalld keeps the host's base zones and never sees this table. `proxy-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied; route changes still need `./update`. The `Repo: Update egress ranges` workflow regenerates the two range files daily and commits any change to main, refusing a list that has shrunk by more than a fifth.
 
-`PROXY_FIREWALL_ENFORCE` in `.env` is the only switch. Unset or anything other than `true` is observation mode: every rule is in place, but traffic that matches none of them still flows and is logged with the prefix `prx-egress-unmatched:` (rate-limited to 30 a minute). Run in observation mode first and check the journal for anything legitimate that is not covered:
+`PROXY_FIREWALL_ENFORCE` in `.env` is the only switch. Unset (the default) or anything other than `false` enforces: traffic that matches none of the rules is logged with the prefix `prx-egress-unmatched:` (rate-limited to 30 a minute) and then dropped, so blocked attempts stay visible:
 
 ```sh
 sudo journalctl -k --since -1d | grep prx-egress-unmatched
 ```
 
-then set `PROXY_FIREWALL_ENFORCE=true` and run `./update`. To see the live egress rules:
+`PROXY_FIREWALL_ENFORCE=false` is the opt-out: every rule is in place, but unmatched traffic still flows and is only logged. Use it to observe a new host, or to lift the block while a missing destination is added; run `./update` (or `firewall/configure`) after changing it. GitHub and the pacman mirrors stay allowed in both modes, so a fix can always be pulled. To see the live egress rules:
 
 ```sh
 sudo nft list table inet prx_egress
