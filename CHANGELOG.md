@@ -72,6 +72,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Declare wildcard TLS domains once on the web-general entrypoint, not on every router
 - LAN ranges defined once in update (IPv6 prefix from LAN_IPV6_PREFIX) and fed to internal-only
 - Egress firewall now one atomic nftables table (`inet prx_egress`), replacing fragile firewalld
+- Egress ranges workflow now uses the shared commit action instead of git-auto-commit-action
 ### Deprecated
 ### Removed
 - dev-cache-01/02 and linux-cache-01/02 routes (they only reached Dozzle); logs go to VictoriaLogs
