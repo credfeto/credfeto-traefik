@@ -566,8 +566,15 @@ http:
       middlewares:
         - funfair-prerelease-nuget-header
 
+    # Public ingest only (#92): VictoriaMetrics has no auth, so only the
+    # write paths Telegraf and Home Assistant use are routed. Every other
+    # path on this entrypoint (labels, import, export, query_range, admin
+    # deletes) matches no router and gets 404.
+    # /query stays for Home Assistant's InfluxDB v1 `SHOW DATABASES`.
     monitoring-direct-router:
-      rule: "Host(`monitoring.markridgwell.com`) && Method(`POST`)"
+      rule: "Host(`monitoring.markridgwell.com`) && Method(`POST`)
+        && (Path(`/write`) || Path(`/api/v2/write`) || Path(`/query`)
+        || Path(`/api/v1/write`) || PathPrefix(`/influx/`))"
       service: monitoring-service
       entryPoints:
         - monitoring
