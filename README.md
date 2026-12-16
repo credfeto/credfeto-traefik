@@ -222,16 +222,16 @@ All services are accessible via HTTPS on port 443 with Let's Encrypt certificate
 
 ### Monitoring
 
-- `monitoring.markridgwell.com` → `http://192.168.160.134:8428`, also available on port **457** (HTTP direct, POST only; see below)
+- `monitoring.markridgwell.com` → `http://192.168.160.134:8428`, also available on port **457** (HTTP direct, POST to the ingest paths only; see below)
 - `monitoring.markridgwell.com/mcp-funfair` → `http://192.168.160.134:8084` (restricted Funfair MCP server; reachable from outside, also on port **457** via Cloudflare Tunnel; bearer token required, see below)
 
 #### Monitoring: write-only direct port (457)
 
-Port 457 is the Cloudflare Tunnel origin for `monitoring.markridgwell.com`, intended for remote Telegraf agents to push metrics into VictoriaMetrics, which has no built-in authentication. The router on port 457 only matches `POST` requests (`` Method(`POST`) ``); any other method (queries, deletes, admin calls) does not match the route and is rejected. The main `:443` route is unrestricted, for querying/dashboard access.
+Port 457 is the Cloudflare Tunnel origin for `monitoring.markridgwell.com`, intended for remote Telegraf agents and Home Assistant to push metrics into VictoriaMetrics, which has no built-in authentication. The router on port 457 only matches `POST` requests to the ingest paths: `/write`, `/api/v2/write`, `/api/v1/write`, `/influx/...` and `/query` (Home Assistant's InfluxDB v1 integration sends `SHOW DATABASES` there). Any other method or path (label and series reads, `/api/v1/import`, `/api/v1/export`, admin deletes) matches no route and gets 404. The main `:443` route is unrestricted, for querying/dashboard access.
 
 #### Monitoring: restricted MCP for the Funfair fleets
 
-`monitoring.markridgwell.com/mcp-funfair` forwards to the restricted Funfair MCP server on the monitoring VM (`http://192.168.160.134:8084`). It is reachable from outside: its router listens on `web-general` and on port 457, and takes any method, so it is the one exception to the POST-only rule above. A request without the token never reaches the MCP server:
+`monitoring.markridgwell.com/mcp-funfair` forwards to the restricted Funfair MCP server on the monitoring VM (`http://192.168.160.134:8084`). It is reachable from outside: its router listens on `web-general` and on port 457, and takes any method, so it is the one exception to the ingest-only rule above. A request without the token never reaches the MCP server:
 
 - The `traefik-api-token-middleware` plugin checks `Authorization: Bearer <token>` against `MCP_FUNFAIR_AUTH_TOKEN` and rejects requests without a matching token. Unlike the memory spaces, it keeps the header on success, because the MCP server checks the same value (the same `MCP_FUNFAIR_AUTH_TOKEN` on the monitoring VM).
 - Traefik then rewrites the path to `/mcp` before forwarding the request.
