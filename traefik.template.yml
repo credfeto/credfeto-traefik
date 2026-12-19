@@ -146,6 +146,9 @@ certificatesResolvers:
     acme:
       email: "${CLOUDFLARE_EMAIL}"
       storage: /etc/traefik/acme.json
+      # ECDSA P-384 leaf keys, not RSA or P-256 (Mark 2026-12-19), matching the OPNsense
+      # GUI certificate. A changed keyType only applies when acme.json is re-issued.
+      keyType: EC384
       dnsChallenge:
         provider: cloudflare
         # OPNsense redirects all outbound port 53 to the internal Technitium resolvers,

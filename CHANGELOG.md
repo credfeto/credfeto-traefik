@@ -10,6 +10,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 
 ## [Unreleased]
 ### Security
+- Let's Encrypt certificates now use ECDSA P-384 keys (`keyType: EC384`) instead of RSA-4096 (#94)
 - Public monitoring route (port 457) now only routes POSTs to the metric ingest paths (#92)
 - Proxy egress allow-list (`firewall/configure`); logs only until `PROXY_FIREWALL_ENFORCE=true`
 - DNS-over-TLS (`dot` TLS option) now requires TLS 1.3, matching the default for every other route
