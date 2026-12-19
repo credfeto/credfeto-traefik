@@ -239,7 +239,7 @@ Port 457 is the Cloudflare Tunnel origin for `monitoring.markridgwell.com`, inte
 
 ### Home Automation
 
-- `homeassistant.markridgwell.com` → `http://192.168.34.8:8123` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
+- `homeassistant.markridgwell.com` → `http://192.168.35.8:8123` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 - `audiobookshelf.markridgwell.com` → `http://192.168.150.16:13378` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 - `familiar.markridgwell.com` → `http://192.168.190.129:8081` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 - `edge-familiar.markridgwell.com` → `http://192.168.190.129:8083` (Familiar inbound webhooks, the edge listener; internal only via the `internal-only` middleware)
