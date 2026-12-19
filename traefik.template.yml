@@ -160,7 +160,8 @@ certificatesResolvers:
         # Cloudflare NS, so that check timed out and the cert expired (2026-11-17):
         # skip only the authoritative check. CLOUDFLARE_PROPAGATION_TIMEOUT
         # (set in the systemd override by ./update) allows for negative caching.
-        # Keep this list in step with DNS in firewall/egress.
+        # Both address families, the same twelve servers as DNS in firewall/egress:
+        # keep the two lists in step.
         propagation:
           disableANSChecks: true
           delayBeforeChecks: 30s
@@ -171,6 +172,12 @@ certificatesResolvers:
           - "192.168.42.104:53"
           - "192.168.42.105:53"
           - "192.168.42.106:53"
+          - "[2a02:8010:61d5:42::101]:53"
+          - "[2a02:8010:61d5:42::102]:53"
+          - "[2a02:8010:61d5:42::103]:53"
+          - "[2a02:8010:61d5:42::104]:53"
+          - "[2a02:8010:61d5:42::105]:53"
+          - "[2a02:8010:61d5:42::106]:53"
 
 providers:
   file:

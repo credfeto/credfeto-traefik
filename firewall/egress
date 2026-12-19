@@ -47,7 +47,7 @@ DYNAMIC_CONF = "/etc/traefik/dynamic_conf.yml"
 MIRRORLIST = "/etc/pacman.d/mirrorlist"
 
 # The fleet's DNS servers. traefik.template.yml's ACME dnsChallenge.resolvers
-# lists the same IPv4 servers: keep the two in step.
+# lists the same twelve (IPv4 and IPv6): keep the two in step.
 DNS = [f"192.168.42.10{n}" for n in range(1, 7)] + [
     f"2a02:8010:61d5:42::10{n}" for n in range(1, 7)
 ]
