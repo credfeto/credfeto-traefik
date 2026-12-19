@@ -151,18 +151,26 @@ certificatesResolvers:
       keyType: EC384
       dnsChallenge:
         provider: cloudflare
-        # OPNsense redirects all outbound port 53 to the internal Technitium resolvers,
-        # which REFUSE the non-recursive (RD=0) queries lego sends to the authoritative
-        # Cloudflare NS, so that check timed out and the cert expired (2026-11-17).
-        # Skip only the authoritative check; the recursive check via the resolvers
-        # below still confirms the record is visible. CLOUDFLARE_PROPAGATION_TIMEOUT
+        # Lego's lookups go to the fleet's Technitium servers: the egress policy
+        # (firewall/egress, DNS) only lets the proxies reach them on port 53, and
+        # OPNsense redirects all outbound port 53 to them anyway, so 1.1.1.1 was
+        # dropped and DNS-01 could not find the zone (#96). They recurse, so the
+        # SOA lookup and the recursive propagation check both work. They REFUSE
+        # the non-recursive (RD=0) queries lego sends to the authoritative
+        # Cloudflare NS, so that check timed out and the cert expired (2026-11-17):
+        # skip only the authoritative check. CLOUDFLARE_PROPAGATION_TIMEOUT
         # (set in the systemd override by ./update) allows for negative caching.
+        # Keep this list in step with DNS in firewall/egress.
         propagation:
           disableANSChecks: true
           delayBeforeChecks: 30s
         resolvers:
-          - "1.1.1.1:53"
-          - "1.0.0.1:53"
+          - "192.168.42.101:53"
+          - "192.168.42.102:53"
+          - "192.168.42.103:53"
+          - "192.168.42.104:53"
+          - "192.168.42.105:53"
+          - "192.168.42.106:53"
 
 providers:
   file:
