@@ -221,6 +221,94 @@ if [ ! -f /etc/systemd/system/cloudflared.service ]; then
     cloudflared service install "${CLOUDFLARE_TUNNEL_TOKEN}" || die "Failed to install cloudflared service"
 fi
 
+# 7b. IPv6 source address for the internal network (#100). The baseline's
+#     eth0.network turns on IPv6PrivacyExtensions, so connections this host
+#     starts leave from a rotating temporary address, and the DNS servers'
+#     ingress firewall only accepts the proxies' static addresses. A route for
+#     LAN_IPV6_PREFIX via the RA gateway with PreferredSource= set to the
+#     static address makes traffic to the other internal VLANs leave from it.
+#     The connected /64 stays more specific, so on-link traffic is unchanged,
+#     and privacy extensions stay on for everything else.
+
+# static_ipv6_addresses <prefix> reads `ip -o -6 addr show` output on stdin
+# and prints each address inside <prefix> that is neither dynamic (SLAAC,
+# mngtmpaddr included), temporary (privacy extensions) nor deprecated - the
+# same filter the baseline uses to pin static addresses into eth0.network.
+static_ipv6_addresses() {
+    awk '$3 == "inet6" {skip = 0; for (i = 5; i <= NF; i++) if ($i == "dynamic" || $i == "temporary" || $i == "deprecated") skip = 1; if (!skip) print $4}' \
+        | python3 -I -c '
+import ipaddress
+import sys
+
+net = ipaddress.ip_network(sys.argv[1], strict=False)
+for line in sys.stdin:
+    if line.strip():
+        addr = ipaddress.ip_interface(line.strip()).ip
+        if addr.version == 6 and addr in net:
+            print(addr)
+' "$1"
+}
+
+# route_source reads `ip -6 route get` output on stdin and prints its src.
+route_source() {
+    awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}'
+}
+
+info "Configuring the IPv6 source address for the internal network..."
+# The main interface, found the way the baseline (credfeto-setup-arch-vm,
+# roles/network) finds it: the first eth*/enp*/ens* link.
+main_interface=$(ip -o link show | awk '/^[0-9]+: (eth|enp|ens)/{sub(/:$/, "", $2); print $2; exit}')
+[ -n "${main_interface}" ] || die "Could not find the main network interface (eth*/enp*/ens*)"
+
+static_ipv6_candidates=$(ip -o -6 addr show dev "${main_interface}" scope global \
+    | static_ipv6_addresses "${LAN_IPV6_PREFIX}") \
+    || die "Failed to read the IPv6 addresses on ${main_interface}"
+[ -n "${static_ipv6_candidates}" ] \
+    || die "No static IPv6 address inside ${LAN_IPV6_PREFIX} on ${main_interface} (only dynamic or temporary ones)"
+[ "$(printf '%s\n' "${static_ipv6_candidates}" | wc -l)" -eq 1 ] \
+    || die "More than one static IPv6 address inside ${LAN_IPV6_PREFIX} on ${main_interface}: $(printf '%s\n' "${static_ipv6_candidates}" | paste -s -d ' ' -)"
+static_ipv6=${static_ipv6_candidates}
+
+# The drop-in goes beside whichever .network file networkd applies to the
+# interface (eth0.network, written by the baseline, whatever the NIC's name).
+network_file=$(networkctl status "${main_interface}" --no-pager 2> /dev/null \
+    | awk -F': ' '/Network File:/ {print $2; exit}')
+case "${network_file}" in
+    /*.network) ;;
+    *) die "systemd-networkd does not manage ${main_interface} (Network File: ${network_file:-none})" ;;
+esac
+network_dropin_dir="/etc/systemd/network/$(basename "${network_file}").d"
+network_dropin="${network_dropin_dir}/credfeto-traefik-ipv6-source.conf"
+rendered_network_dropin=$(mktemp)
+printf '# Managed by credfeto-traefik ./update (#100).\n[Route]\nDestination=%s\nGateway=_ipv6ra\nPreferredSource=%s\n' \
+    "${LAN_IPV6_PREFIX}" "${static_ipv6}" > "${rendered_network_dropin}"
+if [ ! -f "${network_dropin}" ] || ! cmp -s "${rendered_network_dropin}" "${network_dropin}"; then
+    info "Installing ${network_dropin} (source ${static_ipv6})..."
+    # 0644, not mktemp's 0600: systemd-networkd reads it as systemd-network.
+    install -D -m 0644 "${rendered_network_dropin}" "${network_dropin}" \
+        || die "Failed to install ${network_dropin}"
+    networkctl reload || die "Failed to reload systemd-networkd"
+fi
+rm -f "${rendered_network_dropin}"
+
+# Check the route a DNS server is reached by now leaves from the static
+# address. The first Technitium server: firewall/egress (DNS) and
+# traefik.template.yml (resolvers) list the same addresses. networkd applies
+# the route asynchronously after a reload, so allow it a few seconds.
+ipv6_source_check_target=2a02:8010:61d5:42::101
+ipv6_source_tries=0
+while :; do
+    route_src=$(ip -6 route get "${ipv6_source_check_target}" 2> /dev/null | route_source) || route_src=""
+    if [ "${route_src}" = "${static_ipv6}" ]; then
+        break
+    fi
+    ipv6_source_tries=$((ipv6_source_tries + 1))
+    [ "${ipv6_source_tries}" -lt 30 ] \
+        || die "ip -6 route get ${ipv6_source_check_target} uses src ${route_src:-none}, not ${static_ipv6} (check networkctl status ${main_interface})"
+    sleep 1
+done
+success "IPv6 traffic to ${LAN_IPV6_PREFIX} leaves from ${static_ipv6}"
+
 allow_ipv4_range() {
     range=$1
     port=$2
