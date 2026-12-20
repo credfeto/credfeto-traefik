@@ -70,7 +70,9 @@ LAN_IPV6_PREFIX=2a02:8010:61d5::/48
 The `update` script validates `.env`, installs/updates the `traefik` and `cloudflared` packages,
 installs pacman hooks that restart each service on its own package upgrade, generates
 `traefik.yml` and `dynamic_conf.yml` from their templates, sets up ACME storage and firewall
-rules, bootstraps the cloudflared tunnel service on first run, and enables/starts both services.
+rules, bootstraps the cloudflared tunnel service on first run, pins the IPv6 source address for
+the internal network (see [IPv6 source address](#ipv6-source-address)), and enables/starts both
+services.
 
 ## Service sandbox
 
@@ -99,6 +101,31 @@ Exposure scores from `systemd-analyze security --offline=true` on the merged uni
 Check the live result with `systemd-analyze security traefik.service cloudflared.service`, and
 look for denials with `journalctl -u traefik -u cloudflared -b`. If a plugin fails under
 `MemoryDenyWriteExecute`, remove that line from the traefik drop-in and re-run `./update`.
+
+## IPv6 source address
+
+The baseline's `eth0.network` turns on IPv6 privacy extensions, so connections the proxy starts
+would leave from a rotating temporary address. The DNS servers only accept the proxies' static
+addresses (`2a02:8010:61d5:140::250` and `::251`), so traefik's IPv6 health checks to them failed
+with `permission denied`.
+
+`./update` finds the static global IPv6 address on the main interface (the first `eth*`, `enp*`
+or `ens*` link) inside `LAN_IPV6_PREFIX`, ignoring dynamic, temporary and deprecated addresses,
+and fails if there is none or more than one. It installs
+`/etc/systemd/network/<network file>.network.d/credfeto-traefik-ipv6-source.conf` beside the
+`.network` file networkd uses for that interface (`eth0.network` from the baseline):
+
+```ini
+[Route]
+Destination=<LAN_IPV6_PREFIX>
+Gateway=_ipv6ra
+PreferredSource=<static address>
+```
+
+It runs `networkctl reload` only when the drop-in changed, then checks that
+`ip -6 route get 2a02:8010:61d5:42::101` (the first DNS server) shows the static address as
+`src`, and fails if it does not. The connected `/64` route stays more specific, so on-link
+traffic is unchanged, and privacy extensions still apply to traffic outside `LAN_IPV6_PREFIX`.
 
 ## Configuration files
 
