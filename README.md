@@ -111,21 +111,36 @@ with `permission denied`.
 
 `./update` finds the static global IPv6 address on the main interface (the first `eth*`, `enp*`
 or `ens*` link) inside `LAN_IPV6_PREFIX`, ignoring dynamic, temporary and deprecated addresses,
-and fails if there is none or more than one. It installs
+and fails if there is none or more than one. It reads the IPv6 default gateway from
+`ip -6 route show default` on that interface (the link-local `via` address the router
+advertises), and fails if there is none, if there is more than one (it lists them), or if it is
+not link-local. It installs
 `/etc/systemd/network/<network file>.network.d/credfeto-traefik-ipv6-source.conf` beside the
 `.network` file networkd uses for that interface (`eth0.network` from the baseline):
 
 ```ini
 [Route]
 Destination=<LAN_IPV6_PREFIX>
-Gateway=_ipv6ra
+Gateway=<link-local default gateway>
 PreferredSource=<static address>
+Metric=512
 ```
 
-It runs `networkctl reload` only when the drop-in changed, then checks that
-`ip -6 route get 2a02:8010:61d5:42::101` (the first DNS server) shows the static address as
-`src`, and fails if it does not. The connected `/64` route stays more specific, so on-link
-traffic is unchanged, and privacy extensions still apply to traffic outside `LAN_IPV6_PREFIX`.
+The route names the gateway's address rather than `Gateway=_ipv6ra`: with `_ipv6ra` networkd
+gives it the same nexthop object as the RA default route, and the kernel's per-CPU route cache on
+that shared nexthop then picks the source address at random (#102). The drop-in is rendered again
+on every `./update`, so if the router (and with it the link-local gateway) changes, re-run
+`./update` to point the route at the new one.
+
+It runs `networkctl reload` only when the drop-in changed. On every run it then removes any
+runtime route for exactly `LAN_IPV6_PREFIX` on that interface that networkd does not manage
+(`proto boot`, which is what a hand-added `ip -6 route add` makes; networkd's own route is
+`proto static` and the connected `/64` is `proto kernel`, so neither is touched), and flushes the
+IPv6 route cache if it reloaded or removed anything. Finally it runs `ip -6 route get` three
+times for each DNS server (`2a02:8010:61d5:42::101` to `::106`) and fails unless all 18 show the
+static address as `src` within 30 seconds. The connected `/64` route stays more specific, so
+on-link traffic is unchanged, and privacy extensions still apply to traffic outside
+`LAN_IPV6_PREFIX`.
 
 ## Configuration files
 

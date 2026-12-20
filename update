@@ -225,10 +225,14 @@ fi
 #     eth0.network turns on IPv6PrivacyExtensions, so connections this host
 #     starts leave from a rotating temporary address, and the DNS servers'
 #     ingress firewall only accepts the proxies' static addresses. A route for
-#     LAN_IPV6_PREFIX via the RA gateway with PreferredSource= set to the
-#     static address makes traffic to the other internal VLANs leave from it.
-#     The connected /64 stays more specific, so on-link traffic is unchanged,
-#     and privacy extensions stay on for everything else.
+#     LAN_IPV6_PREFIX via the default gateway with PreferredSource= set to
+#     the static address makes traffic to the other internal VLANs leave from
+#     it. The connected /64 stays more specific, so on-link traffic is
+#     unchanged, and privacy extensions stay on for everything else.
+#     The route names the gateway's address (#102): Gateway=_ipv6ra made
+#     networkd reuse the RA default route's nexthop object, and the kernel's
+#     per-CPU route cache on that shared nexthop then picked the source at
+#     random.
 
 # static_ipv6_addresses <prefix> reads `ip -o -6 addr show` output on stdin
 # and prints each address inside <prefix> that is neither dynamic (SLAAC,
@@ -252,6 +256,54 @@ for line in sys.stdin:
 # route_source reads `ip -6 route get` output on stdin and prints its src.
 route_source() {
     awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}'
+}
+
+# route_gateways reads `ip -6 route show default` output on stdin and prints
+# each distinct gateway (the address after `via`, multipath `nexthop` lines
+# included), one per line.
+route_gateways() {
+    awk '{for (i = 1; i < NF; i++) if ($i == "via") print $(i + 1)}' | sort -u
+}
+
+# is_link_local_ipv6 <address> succeeds when <address> is an IPv6 link-local
+# address (fe80::/10), the kind of gateway router advertisements give.
+is_link_local_ipv6() {
+    python3 -I -c '
+import ipaddress
+import sys
+
+try:
+    addr = ipaddress.IPv6Address(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+sys.exit(0 if addr.is_link_local else 1)
+' "$1"
+}
+
+# remove_stray_ipv6_source_routes deletes the runtime routes for exactly
+# LAN_IPV6_PREFIX on the main interface that networkd does not manage.
+# `ip route add` without `proto` makes a `proto boot` route (the hand-added
+# fix for #102 was one); networkd's [Route] sections are `proto static`, RA
+# routes `proto ra` and the connected /64 `proto kernel` (a longer prefix,
+# which `exact` never matches), so selecting `proto boot` leaves all of those
+# alone. `ip route show` hides `proto boot` unless given -d, so filter on it
+# rather than grep for it.
+# Sets stray_removed to the number of routes deleted.
+remove_stray_ipv6_source_routes() {
+    stray_removed=0
+    stray_routes=$(ip -6 route show table main exact "${LAN_IPV6_PREFIX}" dev "${main_interface}" proto boot) \
+        || die "Failed to list the IPv6 routes for ${LAN_IPV6_PREFIX}"
+    while [ -n "${stray_routes}" ]; do
+        [ "${stray_removed}" -lt 10 ] \
+            || die "Could not remove the stray routes for ${LAN_IPV6_PREFIX}: ${stray_routes}"
+        info "Removing the stray route ${LAN_IPV6_PREFIX} $(printf '%s\n' "${stray_routes}" | head -n 1 | cut -d ' ' -f 2-)"
+        # networkd may drop the same foreign route while it reconfigures the
+        # link after a reload, so a failed delete is judged by the re-list.
+        ip -6 route del "${LAN_IPV6_PREFIX}" table main dev "${main_interface}" proto boot 2> /dev/null || :
+        stray_removed=$((stray_removed + 1))
+        stray_routes=$(ip -6 route show table main exact "${LAN_IPV6_PREFIX}" dev "${main_interface}" proto boot) \
+            || die "Failed to list the IPv6 routes for ${LAN_IPV6_PREFIX}"
+    done
 }
 
 info "Configuring the IPv6 source address for the internal network..."
@@ -279,32 +331,67 @@ case "${network_file}" in
 esac
 network_dropin_dir="/etc/systemd/network/$(basename "${network_file}").d"
 network_dropin="${network_dropin_dir}/credfeto-traefik-ipv6-source.conf"
+
+# The gateway is the one the RA default route uses, read on every run, so a
+# new router (a new link-local address) is picked up by the next ./update.
+ipv6_gateways=$(ip -6 route show default dev "${main_interface}" | route_gateways) \
+    || die "Failed to read the IPv6 default route on ${main_interface}"
+[ -n "${ipv6_gateways}" ] \
+    || die "No IPv6 default gateway on ${main_interface} (ip -6 route show default dev ${main_interface} has no via)"
+[ "$(printf '%s\n' "${ipv6_gateways}" | wc -l)" -eq 1 ] \
+    || die "More than one IPv6 default gateway on ${main_interface}: $(printf '%s\n' "${ipv6_gateways}" | paste -s -d ' ' -) (pick one by hand)"
+ipv6_gateway=${ipv6_gateways}
+is_link_local_ipv6 "${ipv6_gateway}" \
+    || die "The IPv6 default gateway on ${main_interface} is ${ipv6_gateway}, not a link-local address"
+
+# Metric 512 sorts the route ahead of the RA default route's 1024.
 rendered_network_dropin=$(mktemp)
-printf '# Managed by credfeto-traefik ./update (#100).\n[Route]\nDestination=%s\nGateway=_ipv6ra\nPreferredSource=%s\n' \
-    "${LAN_IPV6_PREFIX}" "${static_ipv6}" > "${rendered_network_dropin}"
+printf '# Managed by credfeto-traefik ./update (#100, #102).\n[Route]\nDestination=%s\nGateway=%s\nPreferredSource=%s\nMetric=512\n' \
+    "${LAN_IPV6_PREFIX}" "${ipv6_gateway}" "${static_ipv6}" > "${rendered_network_dropin}"
+ipv6_routes_changed=false
 if [ ! -f "${network_dropin}" ] || ! cmp -s "${rendered_network_dropin}" "${network_dropin}"; then
-    info "Installing ${network_dropin} (source ${static_ipv6})..."
+    info "Installing ${network_dropin} (gateway ${ipv6_gateway}, source ${static_ipv6})..."
     # 0644, not mktemp's 0600: systemd-networkd reads it as systemd-network.
     install -D -m 0644 "${rendered_network_dropin}" "${network_dropin}" \
         || die "Failed to install ${network_dropin}"
     networkctl reload || die "Failed to reload systemd-networkd"
+    ipv6_routes_changed=true
 fi
 rm -f "${rendered_network_dropin}"
 
-# Check the route a DNS server is reached by now leaves from the static
-# address. The first Technitium server: firewall/egress (DNS) and
-# traefik.template.yml (resolvers) list the same addresses. networkd applies
-# the route asynchronously after a reload, so allow it a few seconds.
-ipv6_source_check_target=2a02:8010:61d5:42::101
+# A route for the prefix added by hand (or left from the shared-nexthop era)
+# would keep the random source alive; a reload with an unchanged drop-in
+# does not remove it, so look on every run.
+remove_stray_ipv6_source_routes
+[ "${stray_removed}" -eq 0 ] || ipv6_routes_changed=true
+if [ "${ipv6_routes_changed}" = true ]; then
+    ip -6 route flush cache || die "Failed to flush the IPv6 route cache"
+fi
+
+# Check that the routes to the DNS servers now leave from the static
+# address: every Technitium server (firewall/egress DNS and
+# traefik.template.yml resolvers list the same addresses), three lookups
+# each, because the shared-nexthop fault gave a different source per CPU
+# cache. networkd applies the route asynchronously after a reload, so allow
+# it a few seconds.
+ipv6_source_check_targets="2a02:8010:61d5:42::101 2a02:8010:61d5:42::102 2a02:8010:61d5:42::103 2a02:8010:61d5:42::104 2a02:8010:61d5:42::105 2a02:8010:61d5:42::106"
 ipv6_source_tries=0
 while :; do
-    route_src=$(ip -6 route get "${ipv6_source_check_target}" 2> /dev/null | route_source) || route_src=""
-    if [ "${route_src}" = "${static_ipv6}" ]; then
+    ipv6_source_failures=""
+    for ipv6_source_check_target in ${ipv6_source_check_targets}; do
+        for ipv6_source_lookup in 1 2 3; do
+            route_src=$(ip -6 route get "${ipv6_source_check_target}" 2> /dev/null | route_source) || route_src=""
+            if [ "${route_src}" != "${static_ipv6}" ]; then
+                ipv6_source_failures="${ipv6_source_failures} ${ipv6_source_check_target}#${ipv6_source_lookup}=${route_src:-none}"
+            fi
+        done
+    done
+    if [ -z "${ipv6_source_failures}" ]; then
         break
     fi
     ipv6_source_tries=$((ipv6_source_tries + 1))
     [ "${ipv6_source_tries}" -lt 30 ] \
-        || die "ip -6 route get ${ipv6_source_check_target} uses src ${route_src:-none}, not ${static_ipv6} (check networkctl status ${main_interface})"
+        || die "ip -6 route get did not use src ${static_ipv6} for:${ipv6_source_failures} (check networkctl status ${main_interface} and ip -6 route show exact ${LAN_IPV6_PREFIX})"
     sleep 1
 done
 success "IPv6 traffic to ${LAN_IPV6_PREFIX} leaves from ${static_ipv6}"
