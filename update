@@ -221,26 +221,29 @@ if [ ! -f /etc/systemd/system/cloudflared.service ]; then
     cloudflared service install "${CLOUDFLARE_TUNNEL_TOKEN}" || die "Failed to install cloudflared service"
 fi
 
-# 7b. IPv6 source address for the internal network (#100). The baseline's
-#     eth0.network turns on IPv6PrivacyExtensions, so connections this host
-#     starts leave from a rotating temporary address, and the DNS servers'
-#     ingress firewall only accepts the proxies' static addresses. A route for
-#     LAN_IPV6_PREFIX via the default gateway with PreferredSource= set to
-#     the static address makes traffic to the other internal VLANs leave from
-#     it. The connected /64 stays more specific, so on-link traffic is
-#     unchanged, and privacy extensions stay on for everything else.
-#     The route names the gateway's address (#102): Gateway=_ipv6ra made
-#     networkd reuse the RA default route's nexthop object, and the kernel's
-#     per-CPU route cache on that shared nexthop then picked the source at
-#     random.
+# 7b. One global IPv6 address per proxy (#100, #102, #104). The baseline's
+#     eth0.network turns on IPv6PrivacyExtensions and sets
+#     Token=prefixstable, so SLAAC adds a stable and a rotating temporary
+#     address beside the static one, and connections this host starts can
+#     leave from either. The DNS servers' ingress firewall only accepts the
+#     proxies' static addresses. A source route (#100) did not hold: the
+#     kernel's per-CPU route cache still picked the source at random (#102).
+#     So a networkd drop-in turns privacy extensions off and makes SLAAC use
+#     the static address's interface ID as its token, which leaves the static
+#     address as the only global one in LAN_IPV6_PREFIX. Token= lines add
+#     up, so the drop-in first clears the baseline's with an empty Token=.
 
-# static_ipv6_addresses <prefix> reads `ip -o -6 addr show` output on stdin
-# and prints each address inside <prefix> that is neither dynamic (SLAAC,
-# mngtmpaddr included), temporary (privacy extensions) nor deprecated - the
-# same filter the baseline uses to pin static addresses into eth0.network.
-static_ipv6_addresses() {
-    awk '$3 == "inet6" {skip = 0; for (i = 5; i <= NF; i++) if ($i == "dynamic" || $i == "temporary" || $i == "deprecated") skip = 1; if (!skip) print $4}' \
-        | python3 -I -c '
+# ipv6_addresses_without [flag...] reads `ip -o -6 addr show` output on stdin
+# and prints each address (with its prefix length) whose flags include none
+# of the given ones.
+ipv6_addresses_without() {
+    awk -v flags="$*" 'BEGIN {n = split(flags, f, " ")} $3 == "inet6" {skip = 0; for (i = 5; i <= NF; i++) for (j = 1; j <= n; j++) if ($i == f[j]) skip = 1; if (!skip) print $4}'
+}
+
+# ipv6_inside <prefix> reads addresses (a prefix length is allowed) one per
+# line on stdin and prints each IPv6 one inside <prefix>, without the length.
+ipv6_inside() {
+    python3 -I -c '
 import ipaddress
 import sys
 
@@ -253,31 +256,62 @@ for line in sys.stdin:
 ' "$1"
 }
 
-# route_source reads `ip -6 route get` output on stdin and prints its src.
-route_source() {
-    awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}'
+# static_ipv6_addresses <prefix> reads `ip -o -6 addr show` output on stdin
+# and prints each address inside <prefix> that is neither dynamic (SLAAC,
+# mngtmpaddr included), temporary (privacy extensions) nor deprecated - the
+# same filter the baseline uses to pin static addresses into eth0.network.
+static_ipv6_addresses() {
+    ipv6_addresses_without dynamic temporary deprecated | ipv6_inside "$1"
 }
 
-# route_gateways reads `ip -6 route show default` output on stdin and prints
-# each distinct gateway (the address after `via`, multipath `nexthop` lines
-# included), one per line.
-route_gateways() {
-    awk '{for (i = 1; i < NF; i++) if ($i == "via") print $(i + 1)}' | sort -u
-}
-
-# is_link_local_ipv6 <address> succeeds when <address> is an IPv6 link-local
-# address (fe80::/10), the kind of gateway router advertisements give.
-is_link_local_ipv6() {
+# ipv6_token <address> prints the interface ID (the low 64 bits) of
+# <address> in the form networkd's Token=static: takes, e.g. ::250.
+ipv6_token() {
     python3 -I -c '
 import ipaddress
 import sys
 
-try:
-    addr = ipaddress.IPv6Address(sys.argv[1])
-except ValueError:
-    sys.exit(1)
-sys.exit(0 if addr.is_link_local else 1)
+addr = ipaddress.IPv6Address(sys.argv[1])
+print(ipaddress.IPv6Address(int(addr) & 0xFFFFFFFFFFFFFFFF))
 ' "$1"
+}
+
+# configured_ipv6_tokens <file...> prints each distinct static token (as
+# ipv6_token prints it) that the Token= lines in the given networkd files set,
+# `Token=static:::250` and the older `Token=::250` alike. Missing files are
+# skipped.
+configured_ipv6_tokens() {
+    python3 -I -c '
+import ipaddress
+import sys
+
+tokens = set()
+for path in sys.argv[1:]:
+    try:
+        with open(path, encoding="utf-8") as network_file:
+            lines = network_file.read().splitlines()
+    except OSError:
+        continue
+    for line in lines:
+        key, _, value = line.strip().partition("=")
+        if key.strip() != "Token":
+            continue
+        value = value.strip()
+        if value.startswith("static:"):
+            value = value[len("static:"):]
+        try:
+            addr = ipaddress.IPv6Address(value)
+        except ValueError:
+            continue
+        tokens.add(str(ipaddress.IPv6Address(int(addr) & 0xFFFFFFFFFFFFFFFF)))
+for token in sorted(tokens):
+    print(token)
+' "$@"
+}
+
+# route_source reads `ip -6 route get` output on stdin and prints its src.
+route_source() {
+    awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}'
 }
 
 # remove_stray_ipv6_source_routes deletes the runtime routes for exactly
@@ -306,20 +340,11 @@ remove_stray_ipv6_source_routes() {
     done
 }
 
-info "Configuring the IPv6 source address for the internal network..."
+info "Configuring a single static IPv6 address..."
 # The main interface, found the way the baseline (credfeto-setup-arch-vm,
 # roles/network) finds it: the first eth*/enp*/ens* link.
 main_interface=$(ip -o link show | awk '/^[0-9]+: (eth|enp|ens)/{sub(/:$/, "", $2); print $2; exit}')
 [ -n "${main_interface}" ] || die "Could not find the main network interface (eth*/enp*/ens*)"
-
-static_ipv6_candidates=$(ip -o -6 addr show dev "${main_interface}" scope global \
-    | static_ipv6_addresses "${LAN_IPV6_PREFIX}") \
-    || die "Failed to read the IPv6 addresses on ${main_interface}"
-[ -n "${static_ipv6_candidates}" ] \
-    || die "No static IPv6 address inside ${LAN_IPV6_PREFIX} on ${main_interface} (only dynamic or temporary ones)"
-[ "$(printf '%s\n' "${static_ipv6_candidates}" | wc -l)" -eq 1 ] \
-    || die "More than one static IPv6 address inside ${LAN_IPV6_PREFIX} on ${main_interface}: $(printf '%s\n' "${static_ipv6_candidates}" | paste -s -d ' ' -)"
-static_ipv6=${static_ipv6_candidates}
 
 # The drop-in goes beside whichever .network file networkd applies to the
 # interface (eth0.network, written by the baseline, whatever the NIC's name).
@@ -331,53 +356,100 @@ case "${network_file}" in
 esac
 network_dropin_dir="/etc/systemd/network/$(basename "${network_file}").d"
 network_dropin="${network_dropin_dir}/credfeto-traefik-ipv6-source.conf"
+# The hand-made drop-in the token approach was tested with (20 Dec).
+network_test_dropin="${network_dropin_dir}/zz-token-test.conf"
 
-# The gateway is the one the RA default route uses, read on every run, so a
-# new router (a new link-local address) is picked up by the next ./update.
-ipv6_gateways=$(ip -6 route show default dev "${main_interface}" | route_gateways) \
-    || die "Failed to read the IPv6 default route on ${main_interface}"
-[ -n "${ipv6_gateways}" ] \
-    || die "No IPv6 default gateway on ${main_interface} (ip -6 route show default dev ${main_interface} has no via)"
-[ "$(printf '%s\n' "${ipv6_gateways}" | wc -l)" -eq 1 ] \
-    || die "More than one IPv6 default gateway on ${main_interface}: $(printf '%s\n' "${ipv6_gateways}" | paste -s -d ' ' -) (pick one by hand)"
-ipv6_gateway=${ipv6_gateways}
-is_link_local_ipv6 "${ipv6_gateway}" \
-    || die "The IPv6 default gateway on ${main_interface} is ${ipv6_gateway}, not a link-local address"
+ipv6_addresses=$(ip -o -6 addr show dev "${main_interface}" scope global) \
+    || die "Failed to read the IPv6 addresses on ${main_interface}"
+static_ipv6_candidates=$(printf '%s\n' "${ipv6_addresses}" | static_ipv6_addresses "${LAN_IPV6_PREFIX}") \
+    || die "Failed to read the IPv6 addresses on ${main_interface}"
+if [ -n "${static_ipv6_candidates}" ]; then
+    [ "$(printf '%s\n' "${static_ipv6_candidates}" | wc -l)" -eq 1 ] \
+        || die "More than one static IPv6 address inside ${LAN_IPV6_PREFIX} on ${main_interface}: $(printf '%s\n' "${static_ipv6_candidates}" | paste -s -d ' ' -)"
+    static_ipv6=${static_ipv6_candidates}
+else
+    # On a host that already runs with the token, SLAAC owns the static
+    # address, so it shows as `dynamic mngtmpaddr`. Accept it only when its
+    # interface ID is the token networkd is configured with, so a stable
+    # SLAAC address on a host without a token is never taken for it.
+    configured_tokens=$(configured_ipv6_tokens "${network_file}" "${network_dropin_dir}"/*.conf) \
+        || die "Failed to read the IPv6 token from ${network_file} and ${network_dropin_dir}"
+    [ -n "${configured_tokens}" ] \
+        || die "No static IPv6 address inside ${LAN_IPV6_PREFIX} on ${main_interface} (only dynamic or temporary ones), and no Token=static: configured"
+    [ "$(printf '%s\n' "${configured_tokens}" | wc -l)" -eq 1 ] \
+        || die "More than one IPv6 token configured for ${main_interface}: $(printf '%s\n' "${configured_tokens}" | paste -s -d ' ' -)"
+    static_ipv6=""
+    for ipv6_candidate in $(printf '%s\n' "${ipv6_addresses}" | ipv6_addresses_without temporary deprecated | ipv6_inside "${LAN_IPV6_PREFIX}"); do
+        if [ "$(ipv6_token "${ipv6_candidate}")" = "${configured_tokens}" ]; then
+            [ -z "${static_ipv6}" ] \
+                || die "More than one IPv6 address inside ${LAN_IPV6_PREFIX} on ${main_interface} has the token ${configured_tokens}: ${static_ipv6} ${ipv6_candidate}"
+            static_ipv6=${ipv6_candidate}
+        fi
+    done
+    [ -n "${static_ipv6}" ] \
+        || die "No static IPv6 address inside ${LAN_IPV6_PREFIX} on ${main_interface}, and no dynamic one matches the configured token ${configured_tokens}"
+fi
+ipv6_token_value=$(ipv6_token "${static_ipv6}") || die "Failed to work out the IPv6 token of ${static_ipv6}"
+[ "${ipv6_token_value}" != "::" ] || die "The static IPv6 address ${static_ipv6} has an all-zero interface ID, which cannot be a token"
 
-# Metric 512 sorts the route ahead of the RA default route's 1024.
 rendered_network_dropin=$(mktemp)
-printf '# Managed by credfeto-traefik ./update (#100, #102).\n[Route]\nDestination=%s\nGateway=%s\nPreferredSource=%s\nMetric=512\n' \
-    "${LAN_IPV6_PREFIX}" "${ipv6_gateway}" "${static_ipv6}" > "${rendered_network_dropin}"
-ipv6_routes_changed=false
+printf '# Managed by credfeto-traefik ./update (#100, #104).\n[Network]\nIPv6PrivacyExtensions=no\n\n[IPv6AcceptRA]\n# Clears the baseline'"'"'s Token=prefixstable; Token= lines add up.\nToken=\nToken=static:%s\n' \
+    "${ipv6_token_value}" > "${rendered_network_dropin}"
+ipv6_network_changed=false
 if [ ! -f "${network_dropin}" ] || ! cmp -s "${rendered_network_dropin}" "${network_dropin}"; then
-    info "Installing ${network_dropin} (gateway ${ipv6_gateway}, source ${static_ipv6})..."
+    info "Installing ${network_dropin} (token ${ipv6_token_value}, address ${static_ipv6})..."
     # 0644, not mktemp's 0600: systemd-networkd reads it as systemd-network.
     install -D -m 0644 "${rendered_network_dropin}" "${network_dropin}" \
         || die "Failed to install ${network_dropin}"
-    networkctl reload || die "Failed to reload systemd-networkd"
-    ipv6_routes_changed=true
+    ipv6_network_changed=true
 fi
 rm -f "${rendered_network_dropin}"
+if [ -e "${network_test_dropin}" ]; then
+    info "Removing the test drop-in ${network_test_dropin}..."
+    rm -f "${network_test_dropin}" || die "Failed to remove ${network_test_dropin}"
+    ipv6_network_changed=true
+fi
 
-# A route for the prefix added by hand (or left from the shared-nexthop era)
-# would keep the random source alive; a reload with an unchanged drop-in
-# does not remove it, so look on every run.
+if [ "${ipv6_network_changed}" = true ]; then
+    # reconfigure drops and re-adds the interface's dynamic addresses and
+    # routes, so IPv6 on it stops for a few seconds; IPv4 and the static
+    # address come straight back.
+    info "Reconfiguring ${main_interface} (IPv6 drops for a few seconds)..."
+    networkctl reload || die "Failed to reload systemd-networkd"
+    networkctl reconfigure "${main_interface}" || die "Failed to reconfigure ${main_interface}"
+    ipv6_default_tries=0
+    until [ -n "$(ip -6 route show default dev "${main_interface}" 2> /dev/null)" ]; do
+        ipv6_default_tries=$((ipv6_default_tries + 1))
+        [ "${ipv6_default_tries}" -lt 30 ] \
+            || die "The IPv6 default route on ${main_interface} did not come back within 30 seconds of the reconfigure (check networkctl status ${main_interface})"
+        sleep 1
+    done
+fi
+
+# A route for the prefix added by hand (both proxies had one, metric 512)
+# would keep a random source alive; a reload with an unchanged drop-in does
+# not remove it, so look on every run.
 remove_stray_ipv6_source_routes
-[ "${stray_removed}" -eq 0 ] || ipv6_routes_changed=true
-if [ "${ipv6_routes_changed}" = true ]; then
+if [ "${ipv6_network_changed}" = true ] || [ "${stray_removed}" -ne 0 ]; then
     ip -6 route flush cache || die "Failed to flush the IPv6 route cache"
 fi
 
-# Check that the routes to the DNS servers now leave from the static
-# address: every Technitium server (firewall/egress DNS and
-# traefik.template.yml resolvers list the same addresses), three lookups
-# each, because the shared-nexthop fault gave a different source per CPU
-# cache. networkd applies the route asynchronously after a reload, so allow
-# it a few seconds.
+# Check that the static address is the only global one inside the prefix,
+# and that the routes to the DNS servers leave from it: every Technitium
+# server (firewall/egress DNS and traefik.template.yml resolvers list the
+# same addresses), three lookups each, because the shared-nexthop fault gave
+# a different source per CPU cache. After a reconfigure the old SLAAC
+# addresses go and the token address comes with the next router
+# advertisement, so allow it 30 seconds.
 ipv6_source_check_targets="2a02:8010:61d5:42::101 2a02:8010:61d5:42::102 2a02:8010:61d5:42::103 2a02:8010:61d5:42::104 2a02:8010:61d5:42::105 2a02:8010:61d5:42::106"
 ipv6_source_tries=0
 while :; do
     ipv6_source_failures=""
+    prefix_addresses=$(ip -o -6 addr show dev "${main_interface}" scope global 2> /dev/null \
+        | ipv6_addresses_without | ipv6_inside "${LAN_IPV6_PREFIX}" | paste -s -d ' ' -) || prefix_addresses=""
+    if [ "${prefix_addresses}" != "${static_ipv6}" ]; then
+        ipv6_source_failures=" addresses=${prefix_addresses:-none}"
+    fi
     for ipv6_source_check_target in ${ipv6_source_check_targets}; do
         for ipv6_source_lookup in 1 2 3; do
             route_src=$(ip -6 route get "${ipv6_source_check_target}" 2> /dev/null | route_source) || route_src=""
@@ -391,10 +463,10 @@ while :; do
     fi
     ipv6_source_tries=$((ipv6_source_tries + 1))
     [ "${ipv6_source_tries}" -lt 30 ] \
-        || die "ip -6 route get did not use src ${static_ipv6} for:${ipv6_source_failures} (check networkctl status ${main_interface} and ip -6 route show exact ${LAN_IPV6_PREFIX})"
+        || die "${main_interface} should have only ${static_ipv6} inside ${LAN_IPV6_PREFIX} and use it as src for the DNS servers, but:${ipv6_source_failures} (check networkctl status ${main_interface} and ip -6 addr show scope global)"
     sleep 1
 done
-success "IPv6 traffic to ${LAN_IPV6_PREFIX} leaves from ${static_ipv6}"
+success "${static_ipv6} is the only IPv6 address inside ${LAN_IPV6_PREFIX}, and traffic to the DNS servers leaves from it"
 
 allow_ipv4_range() {
     range=$1

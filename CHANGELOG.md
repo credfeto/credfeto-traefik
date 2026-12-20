@@ -45,7 +45,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - memory (/dev, /netadmin MCP) and wiki routes to 192.168.150.30; needs MEMORY_* .env values
 - edge-familiar.markridgwell.com route to the Familiar webhook listener (port 8083), internal only
 ### Fixed
-- IPv6 source route uses its own link-local gateway, not the RA nexthop, so its src is fixed (#102)
+- Each proxy keeps only its static IPv6 address (networkd Token=), so the source is fixed (#104)
 - IPv6 to internal VLANs now leaves from the static address, so DNS IPv6 health checks pass (#100)
 - ACME DNS-01 resolves via the internal Technitium servers, as egress blocks 1.1.1.1:53 (#96)
 - egress takes a lock and uses a unique temp file, so concurrent runs no longer FileNotFoundError

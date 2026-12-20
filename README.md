@@ -70,8 +70,8 @@ LAN_IPV6_PREFIX=2a02:8010:61d5::/48
 The `update` script validates `.env`, installs/updates the `traefik` and `cloudflared` packages,
 installs pacman hooks that restart each service on its own package upgrade, generates
 `traefik.yml` and `dynamic_conf.yml` from their templates, sets up ACME storage and firewall
-rules, bootstraps the cloudflared tunnel service on first run, pins the IPv6 source address for
-the internal network (see [IPv6 source address](#ipv6-source-address)), and enables/starts both
+rules, bootstraps the cloudflared tunnel service on first run, leaves the proxy a single static
+IPv6 address (see [IPv6 source address](#ipv6-source-address)), and enables/starts both
 services.
 
 ## Service sandbox
@@ -104,43 +104,50 @@ look for denials with `journalctl -u traefik -u cloudflared -b`. If a plugin fai
 
 ## IPv6 source address
 
-The baseline's `eth0.network` turns on IPv6 privacy extensions, so connections the proxy starts
-would leave from a rotating temporary address. The DNS servers only accept the proxies' static
+The baseline's `eth0.network` turns on IPv6 privacy extensions and sets `Token=prefixstable`, so
+besides its static address the proxy had a stable SLAAC address and a rotating temporary one, and
+connections it starts could leave from either. The DNS servers only accept the proxies' static
 addresses (`2a02:8010:61d5:140::250` and `::251`), so traefik's IPv6 health checks to them failed
-with `permission denied`.
+with `permission denied`. A source route for `LAN_IPV6_PREFIX` (#100) did not fix it: the kernel's
+per-CPU route cache still picked the source at random (#102). So each proxy now has a single global
+IPv6 address, its static one, and there is nothing else to pick.
 
 `./update` finds the static global IPv6 address on the main interface (the first `eth*`, `enp*`
 or `ens*` link) inside `LAN_IPV6_PREFIX`, ignoring dynamic, temporary and deprecated addresses,
-and fails if there is none or more than one. It reads the IPv6 default gateway from
-`ip -6 route show default` on that interface (the link-local `via` address the router
-advertises), and fails if there is none, if there is more than one (it lists them), or if it is
-not link-local. It installs
-`/etc/systemd/network/<network file>.network.d/credfeto-traefik-ipv6-source.conf` beside the
-`.network` file networkd uses for that interface (`eth0.network` from the baseline):
+and fails if there is more than one. Once the token below is in place, SLAAC owns that address
+and it shows as `dynamic mngtmpaddr`; `./update` then accepts the one such address whose interface
+ID equals the configured `Token=static:`, and fails if there is none, or no token configured. It
+installs `/etc/systemd/network/<network file>.network.d/credfeto-traefik-ipv6-source.conf`
+(0644) beside the `.network` file networkd uses for that interface (`eth0.network` from the
+baseline), with the static address's interface ID as the token (`::250` on proxy-01, `::251` on
+proxy-02):
 
 ```ini
-[Route]
-Destination=<LAN_IPV6_PREFIX>
-Gateway=<link-local default gateway>
-PreferredSource=<static address>
-Metric=512
+[Network]
+IPv6PrivacyExtensions=no
+
+[IPv6AcceptRA]
+Token=
+Token=static:::250
 ```
 
-The route names the gateway's address rather than `Gateway=_ipv6ra`: with `_ipv6ra` networkd
-gives it the same nexthop object as the RA default route, and the kernel's per-CPU route cache on
-that shared nexthop then picks the source address at random (#102). The drop-in is rendered again
-on every `./update`, so if the router (and with it the link-local gateway) changes, re-run
-`./update` to point the route at the new one.
+`Token=` lines add up, so the empty `Token=` clears the baseline's `Token=prefixstable`; without
+it the stable SLAAC address stays. Router advertisements still give the default route. The same
+file used to hold the #100 source route, so rewriting it removes that route; `./update` also
+deletes the hand-made test drop-in `zz-token-test.conf` in the same directory.
 
-It runs `networkctl reload` only when the drop-in changed. On every run it then removes any
-runtime route for exactly `LAN_IPV6_PREFIX` on that interface that networkd does not manage
-(`proto boot`, which is what a hand-added `ip -6 route add` makes; networkd's own route is
-`proto static` and the connected `/64` is `proto kernel`, so neither is touched), and flushes the
-IPv6 route cache if it reloaded or removed anything. Finally it runs `ip -6 route get` three
-times for each DNS server (`2a02:8010:61d5:42::101` to `::106`) and fails unless all 18 show the
-static address as `src` within 30 seconds. The connected `/64` route stays more specific, so
-on-link traffic is unchanged, and privacy extensions still apply to traffic outside
-`LAN_IPV6_PREFIX`.
+Only when the drop-in changed (or the test drop-in was removed), `./update` runs `networkctl
+reload` and `networkctl reconfigure <interface>`, then waits up to 30 seconds for the IPv6
+default route to come back. **The reconfigure drops IPv6 on the interface for a few seconds, and
+the stable and temporary addresses go for good:** run `./update` over IPv4 or the static address,
+and on one proxy at a time. On every run it then removes any runtime route for exactly
+`LAN_IPV6_PREFIX` on that interface that networkd does not manage (`proto boot`, which is what a
+hand-added `ip -6 route add` makes; the connected `/64` is `proto kernel` and is not touched),
+and flushes the IPv6 route cache if it changed anything. Finally it checks, for up to 30 seconds,
+that the static address is the only global IPv6 address inside `LAN_IPV6_PREFIX` on the
+interface, and that `ip -6 route get` shows it as `src` in all 18 lookups (three for each DNS
+server, `2a02:8010:61d5:42::101` to `::106`); otherwise it fails. To check by hand:
+`ip -6 addr show scope global` lists only `::250` (or `::251`).
 
 ## Configuration files
 
