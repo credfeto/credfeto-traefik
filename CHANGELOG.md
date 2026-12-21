@@ -21,6 +21,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Applied the internal-only middleware to all internal routers so Cloudflare Tunnel is refused
 - systemd sandbox drop-ins for traefik and cloudflared; cloudflared runs as a dynamic user
 - Egress firewall enforces by default; PROXY_FIREWALL_ENFORCE=false is the opt-out
+- Bearer token routes check SHA-256 hashes in .env (repo plugin); ./update refuses plain tokens
 ### Added
 - rotki.markridgwell.com to rotki on the Finance VLAN (192.168.230.10:8084), LAN only
 - monitoring.markridgwell.com/mcp-funfair to the Funfair MCP server (8084), token checked in Traefik

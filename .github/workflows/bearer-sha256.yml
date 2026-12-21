@@ -1,0 +1,52 @@
+---  # Tests the bearer-sha256 Traefik plugin and that ./update renders only token hashes (#112)
+name: "Repo: Test bearer-sha256 plugin"
+on:
+  pull_request:
+    branches:
+      - "main"
+    paths:
+      - ".github/workflows/bearer-sha256.yml"
+      - "plugins/**"
+      - "update"
+      - "traefik.template.yml"
+      - "dynamic_conf.template.yml"
+  push:
+    branches:
+      - "main"
+    paths:
+      - ".github/workflows/bearer-sha256.yml"
+      - "plugins/**"
+      - "update"
+      - "traefik.template.yml"
+      - "dynamic_conf.template.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{github.workflow}}-${{github.ref}}"
+  cancel-in-progress: true
+
+jobs:
+  bearer-sha256:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: "Checkout Source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: "Check the tools"
+        shell: bash
+        run: |
+          go version
+          python3 -c 'import yaml; print("PyYAML", yaml.__version__)'
+          envsubst --version | head -n 1
+
+      - name: "Test the plugin and the rendered config"
+        shell: bash
+        run: ./plugins/check-bearer-sha256

@@ -1,0 +1,11 @@
+---
+displayName: Bearer token SHA-256 check
+type: middleware
+import: github.com/credfeto/credfeto-traefik/plugins/bearersha256
+summary: "Checks Authorization: Bearer <token> against SHA-256 hashes, so the proxy never holds the tokens."
+
+# A hash of the word "test", not of any real token.
+testData:
+  tokensSha256:
+    - 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+  removeHeader: true
