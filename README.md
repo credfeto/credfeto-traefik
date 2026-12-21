@@ -33,6 +33,10 @@ cp .env.example .env
 Edit `.env`:
 
 ```env
+# Sources allowed to reach the admin-only routes: the Traefik dashboard, the logs
+# UI and the VictoriaMetrics admin paths. Comma-separated CIDRs, no spaces.
+# Here: the management, Main Wired, Main Wi-Fi and familiar subnets.
+ADMIN_SOURCE_RANGES=192.168.27.0/24,192.168.28.0/24,192.168.80.0/24,192.168.190.0/24
 CF_DNS_API_TOKEN=your_cloudflare_api_token
 CLOUDFLARE_EMAIL=your@email.com
 CLOUDFLARE_TUNNEL_TOKEN=your_cloudflare_tunnel_token
@@ -51,6 +55,7 @@ LAN_IPV6_PREFIX=2a02:8010:61d5::/48
 
 | Variable | Required | Used by | Purpose |
 | -------- | -------- | ------- | ------- |
+| `ADMIN_SOURCE_RANGES` | Yes | `./update` | Comma-separated CIDRs (no spaces) for the `admin-only` middleware's `sourceRange`: the sources allowed to reach the Traefik dashboard, the logs UI and the VictoriaMetrics admin paths. On the proxies: the management, Main Wired, Main Wi-Fi and familiar subnets (`192.168.27.0/24,192.168.28.0/24,192.168.80.0/24,192.168.190.0/24`). `./update` stops before rendering any config if it is unset, empty or holds anything that is not an IP range. |
 | `CLOUDFLARE_EMAIL` | Yes | `traefik` | Templated into `traefik.yml`'s `certificatesResolvers.letsencrypt.acme.email` for Let's Encrypt registration. |
 | `CF_DNS_API_TOKEN` | Yes | `traefik` | Cloudflare DNS API token used by the ACME DNS challenge provider; read live from `.env` via `traefik.service`'s `EnvironmentFile=`. |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Yes | `cloudflared` | Used by `cloudflared service install` when `./update` first bootstraps the tunnel service, and written to `/etc/cloudflared/token` (root only) when that file is missing. |
@@ -192,6 +197,8 @@ The `markridgwell.com` / `*.markridgwell.com` wildcard certificate is declared o
 
 The `internal-only` middleware is an `ipAllowList` that admits the private IPv4 ranges, IPv6 unique local and link-local addresses, and the LAN's global IPv6 prefix. It checks the TCP remote address of the connection, not `X-Forwarded-For`. Loopback is deliberately excluded: `cloudflared` connects to Traefik over loopback, so excluding it means requests arriving through Cloudflare Tunnel are refused with `403 Forbidden` on these hosts.
 
+For a service that only administrators should reach (no authentication of its own and dangerous to expose to IoT, Guest or Media devices), use the `admin-only` middleware instead. It is an `ipAllowList` whose `sourceRange` is `ADMIN_SOURCE_RANGES` from `.env`, and it also checks the TCP remote address. It carries the Traefik dashboard, the logs UI and the VictoriaMetrics admin paths.
+
 Traefik watches `dynamic_conf.yml` for changes and reloads automatically; no restart required for route or service changes. To apply template changes that alter substituted values such as the memory tokens, re-run `./update`.
 
 ## DNS services
@@ -247,7 +254,7 @@ sudo nft list table inet prx_egress
 
 ## Dashboard
 
-The Traefik dashboard is available at `https://proxy.markridgwell.com` once running (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel).
+The Traefik dashboard is available at `https://proxy.markridgwell.com` once running (admin sources only via the `admin-only` middleware, `ADMIN_SOURCE_RANGES`; not reachable through Cloudflare Tunnel). It has no authentication of its own. `api.debug` is off, so the debug endpoints are not served.
 
 ## Services
 
@@ -272,11 +279,14 @@ All services are accessible via HTTPS on port 443 with Let's Encrypt certificate
 ### Monitoring
 
 - `monitoring.markridgwell.com` → `http://192.168.160.134:8428`, also available on port **457** (HTTP direct, POST to the ingest paths only; see below)
+- `monitoring.markridgwell.com/api/v1/admin`, `/snapshot`, `/internal` and `/debug` → `http://192.168.160.134:8428` (VictoriaMetrics admin paths: series deletes, snapshots, internals, pprof; admin sources only via the `admin-only` middleware, `monitoring-admin-router`)
+- `logs.markridgwell.com` → `http://192.168.160.134:9428` (VictoriaLogs UI and API, no authentication; admin sources only via the `admin-only` middleware; not reachable through Cloudflare Tunnel)
+- `logs.markridgwell.com/mcp` → `http://192.168.160.134:8083` (VictoriaLogs MCP server, no authentication; internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 - `monitoring.markridgwell.com/mcp-funfair` → `http://192.168.160.134:8084` (restricted Funfair MCP server; reachable from outside, also on port **457** via Cloudflare Tunnel; bearer token required, see below)
 
 #### Monitoring: write-only direct port (457)
 
-Port 457 is the Cloudflare Tunnel origin for `monitoring.markridgwell.com`, intended for remote Telegraf agents and Home Assistant to push metrics into VictoriaMetrics, which has no built-in authentication. The router on port 457 only matches `POST` requests to the ingest paths: `/write`, `/api/v2/write`, `/api/v1/write`, `/influx/...` and `/query` (Home Assistant's InfluxDB v1 integration sends `SHOW DATABASES` there). Any other method or path (label and series reads, `/api/v1/import`, `/api/v1/export`, admin deletes) matches no route and gets 404. The main `:443` route is unrestricted, for querying/dashboard access.
+Port 457 is the Cloudflare Tunnel origin for `monitoring.markridgwell.com`, intended for remote Telegraf agents and Home Assistant to push metrics into VictoriaMetrics, which has no built-in authentication. The router on port 457 only matches `POST` requests to the ingest paths: `/write`, `/api/v2/write`, `/api/v1/write`, `/influx/...` and `/query` (Home Assistant's InfluxDB v1 integration sends `SHOW DATABASES` there). Any other method or path (label and series reads, `/api/v1/import`, `/api/v1/export`, admin deletes) matches no route and gets 404. On `:443` the main route is open to any source (writes and queries, so Home Assistant and Telegraf on the LAN keep working), except the VictoriaMetrics admin paths (`/api/v1/admin`, `/snapshot`, `/internal`, `/debug`): a higher-priority router sends those to the same backend through the `admin-only` middleware, so any other source gets `403 Forbidden`.
 
 #### Monitoring: restricted MCP for the Funfair fleets
 

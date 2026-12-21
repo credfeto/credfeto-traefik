@@ -40,6 +40,10 @@ check_env_var MEMORY_DEV_TOKEN
 check_env_var MEMORY_NETADMIN_TOKEN
 check_env_var MEMORY_WIKI_USERS
 check_env_var LAN_IPV6_PREFIX
+# The admin-only middleware (Traefik dashboard, logs UI, VictoriaMetrics admin
+# paths) has no safe default: without it those routes would be open or closed
+# to everyone, so stop here before any config is rendered.
+check_env_var ADMIN_SOURCE_RANGES
 
 # 1. Pull latest config
 info "Pulling latest config..."
@@ -94,13 +98,31 @@ fi
 LAN_IPV6_PREFIX=$(grep -E "^LAN_IPV6_PREFIX=" .env | cut -d '=' -f2-)
 IPV4_RANGES="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
 IPV6_RANGES="fc00::/7 fe80::/10 ${LAN_IPV6_PREFIX}"
-LAN_SOURCE_RANGES="["
-lan_separator=""
-for range in $IPV4_RANGES $IPV6_RANGES; do
-    LAN_SOURCE_RANGES="${LAN_SOURCE_RANGES}${lan_separator}\"${range}\""
-    lan_separator=", "
+# Prints its arguments (CIDR ranges) as a YAML flow list for a sourceRange.
+yaml_range_list() {
+    list="["
+    separator=""
+    for range in "$@"; do
+        list="${list}${separator}\"${range}\""
+        separator=", "
+    done
+    printf '%s]' "${list}"
+}
+# shellcheck disable=SC2086 # word splitting of the range lists is intended
+LAN_SOURCE_RANGES=$(yaml_range_list $IPV4_RANGES $IPV6_RANGES)
+
+# Admin ranges (comma-separated CIDRs in .env) for the admin-only middleware:
+# the Traefik dashboard, the logs UI and the VictoriaMetrics admin paths.
+# Each entry must look like an IP range, so nothing else reaches the YAML.
+ADMIN_SOURCE_RANGES_RAW=$(grep -E "^ADMIN_SOURCE_RANGES=" .env | cut -d '=' -f2- | tr ',' ' ')
+for range in $ADMIN_SOURCE_RANGES_RAW; do
+    printf '%s\n' "${range}" | grep -qE '^[0-9A-Fa-f.:]+(/[0-9]{1,3})?$' \
+        || die "ADMIN_SOURCE_RANGES in .env has an invalid range '${range}' (expected comma-separated CIDRs)"
 done
-LAN_SOURCE_RANGES="${LAN_SOURCE_RANGES}]"
+[ -n "$(printf '%s' "${ADMIN_SOURCE_RANGES_RAW}" | tr -d ' ')" ] \
+    || die "ADMIN_SOURCE_RANGES in .env has no ranges (expected comma-separated CIDRs)"
+# shellcheck disable=SC2086 # word splitting of the range list is intended
+ADMIN_SOURCE_RANGES=$(yaml_range_list $ADMIN_SOURCE_RANGES_RAW)
 
 rendered_traefik_yml=$(mktemp)
 # envsubst requires the literal variable-name string here (not shell-expanded) to know which variables to substitute
@@ -126,8 +148,8 @@ rm -f "${rendered_traefik_yml}"
 MEMORY_DEV_TOKEN="${MEMORY_DEV_TOKEN}" \
 MEMORY_NETADMIN_TOKEN="${MEMORY_NETADMIN_TOKEN}" MEMORY_WIKI_USERS="${MEMORY_WIKI_USERS}" \
 MCP_FUNFAIR_AUTH_TOKEN="${MCP_FUNFAIR_AUTH_TOKEN}" \
-LAN_SOURCE_RANGES="${LAN_SOURCE_RANGES}" \
-envsubst '${MEMORY_DEV_TOKEN} ${MEMORY_NETADMIN_TOKEN} ${MEMORY_WIKI_USERS} ${MCP_FUNFAIR_AUTH_TOKEN} ${LAN_SOURCE_RANGES}' \
+LAN_SOURCE_RANGES="${LAN_SOURCE_RANGES}" ADMIN_SOURCE_RANGES="${ADMIN_SOURCE_RANGES}" \
+envsubst '${MEMORY_DEV_TOKEN} ${MEMORY_NETADMIN_TOKEN} ${MEMORY_WIKI_USERS} ${MCP_FUNFAIR_AUTH_TOKEN} ${LAN_SOURCE_RANGES} ${ADMIN_SOURCE_RANGES}' \
     < dynamic_conf.template.yml > /etc/traefik/dynamic_conf.yml \
     || die "Failed to generate dynamic_conf.yml"
 # traefik (not root) reads this at runtime via the file provider, and it

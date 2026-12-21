@@ -10,6 +10,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 
 ## [Unreleased]
 ### Security
+- Dashboard, logs UI and VictoriaMetrics admin paths now admin sources only (`admin-only`) (#109)
 - Let's Encrypt certificates now use ECDSA P-384 keys (`keyType: EC384`) instead of RSA-4096 (#94)
 - Public monitoring route (port 457) now only routes POSTs to the metric ingest paths (#92)
 - Proxy egress allow-list (`firewall/configure`); logs only until `PROXY_FIREWALL_ENFORCE=true`
