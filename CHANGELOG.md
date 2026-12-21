@@ -47,7 +47,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Workflow MCP server at workflow-mcp.markridgwell.com, internal only (not via Cloudflare Tunnel)
 - memory (/dev, /netadmin MCP) and wiki routes to 192.168.150.30; needs MEMORY_* .env values
 - edge-familiar.markridgwell.com route to the Familiar webhook listener (port 8083), internal only
-- scripts/new-token to generate a bearer token and its .env SHA-256 hash line
+- scripts/new-token prints a new bearer token for a route and its .env SHA-256 hash line (#116)
 ### Fixed
 - fail2ban traefik-auth jail now matches journal lines, via the repo's traefik-common filter (#108)
 - Each proxy keeps only its static IPv6 address (networkd Token=), so the source is fixed (#104)
