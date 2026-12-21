@@ -210,6 +210,18 @@ http:
       middlewares:
         - internal-only
 
+    # LibriSync Server (web UI + API) on the Audiobookshelf VM. Internal only:
+    # no Cloudflare Tunnel ingress, no public DNS. The default forwarded
+    # headers are kept, as LibriSync trusts X-Forwarded-* from the proxies
+    # (LIBRISYNC_TRUSTED_PROXIES on the backend) to see the client address.
+    librisync-router:
+      rule: "Host(`librisync.markridgwell.com`)"
+      service: librisync-service
+      entryPoints:
+        - web-general
+      middlewares:
+        - internal-only
+
     # TRMNL e-ink server (credfeto-trmnl, LaraPaper) and its local mirror of the
     # TRMNL framework CSS/JS/fonts. Internal only.
     trmnl-router:
@@ -686,6 +698,13 @@ http:
           # itself is published on 13378 (docker-compose.yml: "13378:80", host:container;
           # no network_mode: host, so 80 is unreachable from outside the container).
           - url: "http://192.168.150.16:13378"
+
+    librisync-service:
+      loadBalancer:
+        # No healthCheck: one backend, and the container has its own Docker
+        # HEALTHCHECK.
+        servers:
+          - url: "http://192.168.150.16:8383"
 
     trmnl-service:
       loadBalancer:
