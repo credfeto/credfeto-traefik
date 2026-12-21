@@ -1,0 +1,45 @@
+#!/bin/sh
+# Makes a new bearer token for one route and prints it, with the .env line
+# holding only its SHA-256 for ./update. Run it on your own machine, never on
+# a proxy. It writes nothing to disk and uses no network.
+#   scripts/new-token <route>
+
+set -eu
+
+usage() {
+    {
+        echo "Usage: $0 <route>"
+        echo "Valid routes: memory-dev, memory-netadmin, monitoring-funfair-mcp"
+    } >&2
+    exit 2
+}
+
+[ "$#" -eq 1 ] || usage
+
+case "$1" in
+    memory-dev) variable=MEMORY_DEV_TOKEN_SHA256 ;;
+    memory-netadmin) variable=MEMORY_NETADMIN_TOKEN_SHA256 ;;
+    monitoring-funfair-mcp) variable=MCP_FUNFAIR_AUTH_TOKEN_SHA256 ;;
+    *)
+        echo "Unknown route '$1'" >&2
+        usage
+        ;;
+esac
+
+sha256_hex() {
+    if command -v sha256sum > /dev/null 2>&1; then
+        sha256sum | cut -d ' ' -f 1
+    else
+        shasum -a 256 | cut -d ' ' -f 1
+    fi
+}
+
+token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+# printf '%s', not echo: the plugin hashes the token without a newline.
+hash=$(printf '%s' "${token}" | sha256_hex)
+
+echo "Token to give the client (shown once, stored nowhere):"
+echo "${token}"
+echo
+echo "Line for .env on each proxy (the hash only), then run ./update:"
+echo "${variable}=${hash}"

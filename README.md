@@ -89,23 +89,28 @@ variable time, hashes the whole header value (`Bearer ...`) and prints its confi
 start-up. A `forwardAuth` service would add a daemon, a unit and its sandbox for the same check,
 and `basicAuth` would need the clients to change scheme.
 
-To create or rotate a token, on your own machine (never on a proxy):
+To create or rotate a token, run `scripts/new-token` on your own machine (never on a proxy),
+naming the route (`memory-dev`, `memory-netadmin` or `monitoring-funfair-mcp`):
 
 ```bash
-token=$(openssl rand -hex 32)                   # 32 random bytes as hex
-printf '%s' "$token" | sha256sum | cut -d ' ' -f 1  # the hash; printf, not echo (no newline)
+scripts/new-token memory-dev
 ```
 
-1. Put only the hash in `.env` on each proxy (`MEMORY_DEV_TOKEN_SHA256=<hash>`, and so on),
-   then run `./update`.
+It makes a new random token (32 bytes as hex), prints it once, labelled as the value for the
+client, and then prints the `.env` line holding only its SHA-256 (hashed without a trailing
+newline, as the plugin does), for example `MEMORY_DEV_TOKEN_SHA256=<hash>`. It writes nothing to
+disk and uses no network; any other route name is refused with the list of valid ones.
+
+1. Paste the `.env` line into `.env` on each proxy, replacing the old one, then run `./update`.
 2. Give the token itself only to the client (for the Funfair MCP, also to the monitoring VM's
-   `MCP_FUNFAIR_AUTH_TOKEN`), and then clear it from your shell (`unset token`).
+   `MCP_FUNFAIR_AUTH_TOKEN`).
 
 `./update` refuses to run while a plain-token variable (`MEMORY_DEV_TOKEN`,
 `MEMORY_NETADMIN_TOKEN`, `MCP_FUNFAIR_AUTH_TOKEN`) is still set, checks that each hash is 64
 lower-case hex characters (and not the hash of an empty string), and never prints the values.
-`plugins/check-bearer-sha256` runs the plugin's Go tests and checks that a rendered
-`dynamic_conf.yml` holds the hash and not the token; the `Repo: Test bearer-sha256 plugin`
+`plugins/check-bearer-sha256` runs the plugin's Go tests, checks that a rendered
+`dynamic_conf.yml` holds the hash and not the token, and checks that `scripts/new-token` prints
+a `.env` line `./update` accepts; the `Repo: Test bearer-sha256 plugin`
 workflow runs it.
 
 ### 2. Start Traefik
@@ -206,6 +211,7 @@ server, `2a02:8010:61d5:42::101` to `::106`); otherwise it fails. To check by ha
 | `/etc/traefik/dynamic_conf.yml` | Generated from `dynamic_conf.template.yml` by `./update`; deployed on the host, never committed |
 | `/etc/traefik/acme.json` | Let's Encrypt certificate storage |
 | `plugins/bearersha256/` | The `bearer-sha256` Traefik plugin (bearer token SHA-256 check); `./update` installs it to `/var/lib/traefik/plugins-local/src/<moduleName>` |
+| `scripts/new-token` | Makes a new bearer token for a route and prints it with the `.env` line holding its SHA-256 (see [Bearer tokens](#bearer-tokens)); run on your own machine, never on a proxy |
 
 ## Adding a new service
 

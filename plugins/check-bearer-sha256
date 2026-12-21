@@ -6,7 +6,10 @@
 #   2. ./update's own template rendering, with tokens made up here, leaves
 #      each token's SHA-256 in dynamic_conf.yml and never the token;
 #   3. ./update refuses to start while a plain token variable is set or a
-#      hash is malformed, and never prints the hash values.
+#      hash is malformed, and never prints the hash values;
+#   4. scripts/new-token prints a token and the .env line holding its SHA-256
+#      under the right variable, in the format ./update accepts, and refuses
+#      an unknown or missing route.
 # Needs go, python3 with PyYAML, envsubst, sha256sum and od. Every token is
 # random and made for this run; no real token is used.
 
@@ -252,6 +255,81 @@ for secret in "${dev_hash}" "${netadmin_hash}" "${funfair_hash}"; do
         fail "good: printed a hash"
     fi
 done
+
+# 4. scripts/new-token, checked with ./update's own sha256_var_problem.
+echo "== scripts/new-token"
+new_token_script="${repo_dir}/scripts/new-token"
+if [ -x "${new_token_script}" ]; then
+    pass "scripts/new-token is executable"
+else
+    fail "scripts/new-token is not executable"
+fi
+awk '/^sha256_var_problem\(\) \{/ {copy = 1} copy {print} copy && /^\}/ {exit}' \
+    "${repo_dir}/update" > "${work}/sha256-var-problem"
+grep -q '^sha256_var_problem() {' "${work}/sha256-var-problem" \
+    || fail "could not find sha256_var_problem in update"
+# shellcheck source=/dev/null
+. "${work}/sha256-var-problem"
+
+for route_variable in \
+    memory-dev=MEMORY_DEV_TOKEN_SHA256 \
+    memory-netadmin=MEMORY_NETADMIN_TOKEN_SHA256 \
+    monitoring-funfair-mcp=MCP_FUNFAIR_AUTH_TOKEN_SHA256; do
+    route=${route_variable%%=*}
+    variable=${route_variable#*=}
+    if ! sh "${new_token_script}" "${route}" > "${work}/new-token-${route}.log" 2>&1; then
+        fail "new-token ${route}: failed: $(tr '\n' ' ' < "${work}/new-token-${route}.log")"
+        continue
+    fi
+    printed_token=$(grep -E '^[0-9a-f]{64}$' "${work}/new-token-${route}.log" || true)
+    env_line=$(grep -E '^[A-Z0-9_]+=' "${work}/new-token-${route}.log" || true)
+    if [ "$(printf '%s\n' "${printed_token}" | wc -l)" -ne 1 ] || [ -z "${printed_token}" ]; then
+        fail "new-token ${route}: did not print exactly one token"
+        continue
+    fi
+    if [ "$(printf '%s\n' "${env_line}" | wc -l)" -ne 1 ] || [ -z "${env_line}" ]; then
+        fail "new-token ${route}: did not print exactly one .env line"
+        continue
+    fi
+    before=${failures}
+    [ "${env_line%%=*}" = "${variable}" ] \
+        || fail "new-token ${route}: .env line sets ${env_line%%=*}, not ${variable}"
+    [ "${env_line#*=}" = "$(sha256_of "${printed_token}")" ] \
+        || fail "new-token ${route}: the hash is not the SHA-256 of the printed token"
+    mkdir -p "${work}/new-token-${route}"
+    printf '%s\n' "${env_line}" > "${work}/new-token-${route}/.env"
+    problem=$(cd "${work}/new-token-${route}" && sha256_var_problem "${variable}") \
+        || problem="could not be checked"
+    [ -z "${problem}" ] || fail "new-token ${route}: update would refuse the line: ${variable} ${problem}"
+    [ "${failures}" -ne "${before}" ] || pass "new-token ${route}: ${variable} holds the token's SHA-256 in update's format"
+done
+
+second_token=$(sh "${new_token_script}" memory-dev | grep -E '^[0-9a-f]{64}$' || true)
+first_token=$(grep -E '^[0-9a-f]{64}$' "${work}/new-token-memory-dev.log" || true)
+if [ -n "${second_token}" ] && [ "${second_token}" != "${first_token}" ]; then
+    pass "new-token: each run makes a new token"
+else
+    fail "new-token: two runs printed the same token"
+fi
+
+# expect_new_token_refusal <name> [argument...]: the script exits non-zero,
+# lists the valid routes on stderr and prints no token.
+expect_new_token_refusal() {
+    name=$1
+    shift
+    if sh "${new_token_script}" "$@" > "${work}/new-token-${name}.out" 2> "${work}/new-token-${name}.err"; then
+        fail "new-token ${name}: exited 0"
+    elif ! grep -qF "memory-dev, memory-netadmin, monitoring-funfair-mcp" "${work}/new-token-${name}.err"; then
+        fail "new-token ${name}: did not list the valid routes: $(tr '\n' ' ' < "${work}/new-token-${name}.err")"
+    elif grep -qE '[0-9a-f]{64}' "${work}/new-token-${name}.out" "${work}/new-token-${name}.err"; then
+        fail "new-token ${name}: printed a token or hash"
+    else
+        pass "new-token ${name}: refused"
+    fi
+}
+expect_new_token_refusal unknown-route memory-wiki
+expect_new_token_refusal no-route
+expect_new_token_refusal two-routes memory-dev memory-netadmin
 
 echo
 if [ "${failures}" -ne 0 ]; then
