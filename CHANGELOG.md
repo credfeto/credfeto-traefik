@@ -23,6 +23,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Egress firewall enforces by default; PROXY_FIREWALL_ENFORCE=false is the opt-out
 - Bearer token routes check SHA-256 hashes in .env (repo plugin); ./update refuses plain tokens
 ### Added
+- librisync.markridgwell.com to LibriSync on the Audiobookshelf VM (192.168.150.16:8383), LAN only
 - rotki.markridgwell.com to rotki on the Finance VLAN (192.168.230.10:8084), LAN only
 - monitoring.markridgwell.com/mcp-funfair to the Funfair MCP server (8084), token checked in Traefik
 - fail2ban `traefik-auth` jail: bans a client after 5 HTTP 401s in 10 minutes on any route
