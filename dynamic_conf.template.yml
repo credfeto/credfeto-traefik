@@ -1168,37 +1168,32 @@ http:
       stripPrefix:
         prefixes:
           - /netadmin
+    # Bearer token checks (#112): the plugin hashes the presented token with
+    # SHA-256 and compares it in constant time with the hash from .env, so
+    # neither this file nor .env holds a usable token. 403 when it does not
+    # match. The Funfair MCP keeps the header: its server checks the token too.
     memory-dev-auth:
       plugin:
-        traefik-api-token-middleware:
-          authenticationHeader: false
-          bearerHeader: true
-          bearerHeaderName: Authorization
-          removeHeadersOnSuccess: true
-          tokens:
-            - "${MEMORY_DEV_TOKEN}"
+        bearer-sha256:
+          removeHeader: true
+          tokensSha256:
+            - "${MEMORY_DEV_TOKEN_SHA256}"
     memory-netadmin-auth:
       plugin:
-        traefik-api-token-middleware:
-          authenticationHeader: false
-          bearerHeader: true
-          bearerHeaderName: Authorization
-          removeHeadersOnSuccess: true
-          tokens:
-            - "${MEMORY_NETADMIN_TOKEN}"
+        bearer-sha256:
+          removeHeader: true
+          tokensSha256:
+            - "${MEMORY_NETADMIN_TOKEN_SHA256}"
     memory-wiki-auth:
       basicAuth:
         users:
           - "${MEMORY_WIKI_USERS}"
     monitoring-funfair-mcp-auth:
       plugin:
-        traefik-api-token-middleware:
-          authenticationHeader: false
-          bearerHeader: true
-          bearerHeaderName: Authorization
-          removeHeadersOnSuccess: false
-          tokens:
-            - "${MCP_FUNFAIR_AUTH_TOKEN}"
+        bearer-sha256:
+          removeHeader: false
+          tokensSha256:
+            - "${MCP_FUNFAIR_AUTH_TOKEN_SHA256}"
     monitoring-funfair-mcp-path:
       replacePath:
         path: /mcp

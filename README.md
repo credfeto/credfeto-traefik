@@ -40,11 +40,11 @@ ADMIN_SOURCE_RANGES=192.168.27.0/24,192.168.28.0/24,192.168.80.0/24,192.168.190.
 CF_DNS_API_TOKEN=your_cloudflare_api_token
 CLOUDFLARE_EMAIL=your@email.com
 CLOUDFLARE_TUNNEL_TOKEN=your_cloudflare_tunnel_token
-# Shared agent memory (credfeto-memory-docker): one bearer token per space
-# (openssl rand -hex 32), and the wiki's htpasswd line
-# (htpasswd -nbB mark '<password>'; single $ here, this file is not compose).
-MEMORY_DEV_TOKEN=your_memory_dev_token
-MEMORY_NETADMIN_TOKEN=your_memory_netadmin_token
+# Shared agent memory (credfeto-memory-docker): the SHA-256 of each space's
+# bearer token (see "Bearer tokens"; never the token itself), and the wiki's
+# htpasswd line (htpasswd -nbB mark '<password>'; single $ here, this file is not compose).
+MEMORY_DEV_TOKEN_SHA256=your_memory_dev_token_sha256
+MEMORY_NETADMIN_TOKEN_SHA256=your_memory_netadmin_token_sha256
 MEMORY_WIKI_USERS=mark:$2y$05$replace_me
 LAN_IPV6_PREFIX=2a02:8010:61d5::/48
 ```
@@ -59,12 +59,54 @@ LAN_IPV6_PREFIX=2a02:8010:61d5::/48
 | `CLOUDFLARE_EMAIL` | Yes | `traefik` | Templated into `traefik.yml`'s `certificatesResolvers.letsencrypt.acme.email` for Let's Encrypt registration. |
 | `CF_DNS_API_TOKEN` | Yes | `traefik` | Cloudflare DNS API token used by the ACME DNS challenge provider; read live from `.env` via `traefik.service`'s `EnvironmentFile=`. |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Yes | `cloudflared` | Used by `cloudflared service install` when `./update` first bootstraps the tunnel service, and written to `/etc/cloudflared/token` (root only) when that file is missing. |
-| `MEMORY_DEV_TOKEN` | Yes | `./update` | Bearer token for the `memory.markridgwell.com/dev` space. Requests must include `Authorization: Bearer <value>`. Generate with `openssl rand -hex 32`. |
-| `MEMORY_NETADMIN_TOKEN` | Yes | `./update` | Bearer token for the `memory.markridgwell.com/netadmin` space. Requests must include `Authorization: Bearer <value>`. Generate with `openssl rand -hex 32`. |
+| `MEMORY_DEV_TOKEN_SHA256` | Yes | `./update` | SHA-256 (64 lower-case hex characters) of the bearer token for the `memory.markridgwell.com/dev` space. Requests must include `Authorization: Bearer <token>`. See [Bearer tokens](#bearer-tokens). |
+| `MEMORY_NETADMIN_TOKEN_SHA256` | Yes | `./update` | SHA-256 of the bearer token for the `memory.markridgwell.com/netadmin` space. Requests must include `Authorization: Bearer <token>`. See [Bearer tokens](#bearer-tokens). |
 | `MEMORY_WIKI_USERS` | Yes | `./update` | Basic auth user for `wiki.markridgwell.com`. One `htpasswd -nbB mark '<password>'` line, with single `$` characters and no quotes; holds one user only. |
 | `LAN_IPV6_PREFIX` | Yes | `./update` | The LAN's ISP-assigned global IPv6 prefix (e.g. `2a02:8010:61d5::/48`). `./update` uses it for both the firewall rules and the `internal-only` middleware's `sourceRange`, so a renumbering is a single edit followed by re-running `./update`. |
 | `PROXY_FIREWALL_ENFORCE` | No | `firewall/configure` | Unset (the default) or anything other than `false` makes the egress firewall log and then drop anything it does not allow. `false` is observation mode (log only). See "Egress firewall". |
-| `MCP_FUNFAIR_AUTH_TOKEN` | No | `./update` | Bearer token for `monitoring.markridgwell.com/mcp-funfair`, the same variable name and value as on the monitoring VM. Requests must include `Authorization: Bearer <value>`. Unset or empty, `./update` uses a random token, so the route stays closed. Generate with `openssl rand -hex 32`. |
+| `MCP_FUNFAIR_AUTH_TOKEN_SHA256` | No | `./update` | SHA-256 of the bearer token for `monitoring.markridgwell.com/mcp-funfair`, whose token is `MCP_FUNFAIR_AUTH_TOKEN` on the monitoring VM. Requests must include `Authorization: Bearer <token>`. Unset or empty, `./update` uses a random value, so the route stays closed. See [Bearer tokens](#bearer-tokens). |
+| `MEMORY_DEV_TOKEN`, `MEMORY_NETADMIN_TOKEN`, `MCP_FUNFAIR_AUTH_TOKEN` | Must not be set | `./update` | The old plain-token variables. `./update` refuses to run while any of them is in `.env` or its environment. |
+
+### Bearer tokens
+
+The memory spaces (`/dev`, `/netadmin`) and the Funfair MCP (`/mcp-funfair`) take
+`Authorization: Bearer <token>`. The proxy never holds those tokens: `.env` and the rendered
+`dynamic_conf.yml` carry only each token's SHA-256, so reading the proxy's files, environment,
+or the Traefik API/dashboard (which shows middleware configuration) gives nothing a client could
+send.
+
+The check is this repository's own Traefik plugin, `bearer-sha256` (`plugins/bearersha256`),
+which `./update` installs under `/var/lib/traefik/plugins-local` and Traefik loads from source
+(`experimental.localPlugins`), so nothing is downloaded. It hashes the presented token with
+SHA-256 and compares the digest with the configured hash in constant time
+(`crypto/subtle`). A missing, malformed or wrong token gets **403**; the right one is passed
+through (the memory spaces drop the header first; the Funfair MCP keeps it, because its server
+checks the token as well).
+
+Why a plugin: the `traefik-api-token-middleware` plugin used before compares plain tokens with
+`==` and has no hash option, and the one catalogue plugin with a SHA-256 option compares in
+variable time, hashes the whole header value (`Bearer ...`) and prints its configuration at
+start-up. A `forwardAuth` service would add a daemon, a unit and its sandbox for the same check,
+and `basicAuth` would need the clients to change scheme.
+
+To create or rotate a token, on your own machine (never on a proxy):
+
+```bash
+token=$(openssl rand -hex 32)                   # 32 random bytes as hex
+printf '%s' "$token" | sha256sum | cut -d ' ' -f 1  # the hash; printf, not echo (no newline)
+```
+
+1. Put only the hash in `.env` on each proxy (`MEMORY_DEV_TOKEN_SHA256=<hash>`, and so on),
+   then run `./update`.
+2. Give the token itself only to the client (for the Funfair MCP, also to the monitoring VM's
+   `MCP_FUNFAIR_AUTH_TOKEN`), and then clear it from your shell (`unset token`).
+
+`./update` refuses to run while a plain-token variable (`MEMORY_DEV_TOKEN`,
+`MEMORY_NETADMIN_TOKEN`, `MCP_FUNFAIR_AUTH_TOKEN`) is still set, checks that each hash is 64
+lower-case hex characters (and not the hash of an empty string), and never prints the values.
+`plugins/check-bearer-sha256` runs the plugin's Go tests and checks that a rendered
+`dynamic_conf.yml` holds the hash and not the token; the `Repo: Test bearer-sha256 plugin`
+workflow runs it.
 
 ### 2. Start Traefik
 
@@ -163,6 +205,7 @@ server, `2a02:8010:61d5:42::101` to `::106`); otherwise it fails. To check by ha
 | `/etc/traefik/traefik.yml` | Generated from `traefik.template.yml` by `./update`; deployed on the host, never committed |
 | `/etc/traefik/dynamic_conf.yml` | Generated from `dynamic_conf.template.yml` by `./update`; deployed on the host, never committed |
 | `/etc/traefik/acme.json` | Let's Encrypt certificate storage |
+| `plugins/bearersha256/` | The `bearer-sha256` Traefik plugin (bearer token SHA-256 check); `./update` installs it to `/var/lib/traefik/plugins-local/src/<moduleName>` |
 
 ## Adding a new service
 
@@ -199,7 +242,7 @@ The `internal-only` middleware is an `ipAllowList` that admits the private IPv4 
 
 For a service that only administrators should reach (no authentication of its own and dangerous to expose to IoT, Guest or Media devices), use the `admin-only` middleware instead. It is an `ipAllowList` whose `sourceRange` is `ADMIN_SOURCE_RANGES` from `.env`, and it also checks the TCP remote address. It carries the Traefik dashboard, the logs UI and the VictoriaMetrics admin paths.
 
-Traefik watches `dynamic_conf.yml` for changes and reloads automatically; no restart required for route or service changes. To apply template changes that alter substituted values such as the memory tokens, re-run `./update`.
+Traefik watches `dynamic_conf.yml` for changes and reloads automatically; no restart required for route or service changes. To apply template changes that alter substituted values such as the memory token hashes, re-run `./update`.
 
 ## DNS services
 
@@ -292,9 +335,9 @@ Port 457 is the Cloudflare Tunnel origin for `monitoring.markridgwell.com`, inte
 
 `monitoring.markridgwell.com/mcp-funfair` forwards to the restricted Funfair MCP server on the monitoring VM (`http://192.168.160.134:8084`). It is reachable from outside: its router listens on `web-general` and on port 457, and takes any method, so it is the one exception to the ingest-only rule above. A request without the token never reaches the MCP server:
 
-- The `traefik-api-token-middleware` plugin checks `Authorization: Bearer <token>` against `MCP_FUNFAIR_AUTH_TOKEN` and rejects requests without a matching token. Unlike the memory spaces, it keeps the header on success, because the MCP server checks the same value (the same `MCP_FUNFAIR_AUTH_TOKEN` on the monitoring VM).
+- The `bearer-sha256` plugin (see [Bearer tokens](#bearer-tokens)) hashes the token in `Authorization: Bearer <token>`, compares it with `MCP_FUNFAIR_AUTH_TOKEN_SHA256`, and answers 403 when it does not match. Unlike the memory spaces, it keeps the header on success, because the MCP server checks the same token (`MCP_FUNFAIR_AUTH_TOKEN` on the monitoring VM).
 - Traefik then rewrites the path to `/mcp` before forwarding the request.
-- With `MCP_FUNFAIR_AUTH_TOKEN` unset, `./update` uses a random token that no client knows, so the route stays closed.
+- With `MCP_FUNFAIR_AUTH_TOKEN_SHA256` unset, `./update` uses a random hash that no known token matches, so the route stays closed.
 
 ### Home Automation
 
@@ -341,7 +384,8 @@ Port 457 is the Cloudflare Tunnel origin for `monitoring.markridgwell.com`, inte
 Each memory space on `memory.markridgwell.com` has its own path prefix and its own bearer token:
 
 - Traefik strips the path prefix (`/dev` or `/netadmin`) before forwarding the request to the space's backend.
-- The `traefik-api-token-middleware` plugin checks `Authorization: Bearer <token>` against that space's token (`MEMORY_DEV_TOKEN` or `MEMORY_NETADMIN_TOKEN`). It rejects requests without a matching token, and removes the header before forwarding when the token matches.
+- The `bearer-sha256` plugin (see [Bearer tokens](#bearer-tokens)) hashes the token in `Authorization: Bearer <token>` and compares it with that space's hash (`MEMORY_DEV_TOKEN_SHA256` or `MEMORY_NETADMIN_TOKEN_SHA256`). It answers 403 when it does not match, and removes the header before forwarding when it does.
+- `internal-only` runs first, so a request from outside the LAN gets 403 whatever its token.
 
 `wiki.markridgwell.com` uses Traefik basic auth with the single user in `MEMORY_WIKI_USERS`.
 

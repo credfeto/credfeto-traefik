@@ -184,8 +184,11 @@ providers:
     filename: "/etc/traefik/dynamic_conf.yml"
     watch: true
 
+# The bearer token check (#112) is this repository's own plugin
+# (plugins/bearersha256), loaded from source with no download: ./update copies
+# it to /var/lib/traefik/plugins-local/src/<moduleName>, and traefik.service's
+# WorkingDirectory is /var/lib/traefik.
 experimental:
-  plugins:
-    traefik-api-token-middleware:
-      moduleName: "github.com/Aetherinox/traefik-api-token-middleware"
-      version: "v0.1.4"
+  localPlugins:
+    bearer-sha256:
+      moduleName: "github.com/credfeto/credfeto-traefik/plugins/bearersha256"

@@ -23,6 +23,43 @@ check_env_var() {
     fi
 }
 
+# The bearer token routes (#112) are checked against SHA-256 hashes; the
+# tokens themselves must never be on the proxy. These are the old variables
+# that held them.
+plain_token_vars="MEMORY_DEV_TOKEN MEMORY_NETADMIN_TOKEN MCP_FUNFAIR_AUTH_TOKEN"
+
+# refuse_plain_tokens stops the run while .env (or the environment) still
+# sets any of plain_token_vars, naming the variable but never its value.
+refuse_plain_tokens() {
+    for plain_token_var in ${plain_token_vars}; do
+        if grep -Eq "^[[:space:]]*(export[[:space:]]+)?${plain_token_var}[[:space:]]*=" .env \
+            || printenv "${plain_token_var}" > /dev/null; then
+            die "'${plain_token_var}' is still set: remove it from .env (and the environment). The proxy holds only the token's hash, in ${plain_token_var}_SHA256 (see README.md, \"Bearer tokens\")"
+        fi
+    done
+}
+
+# sha256_var_problem <var> prints what is wrong with <var>'s value in .env as
+# a token hash (one lower-case hex SHA-256), or nothing when it is fine. It
+# never prints the value.
+sha256_var_problem() {
+    sha256_value=$(grep -E "^${1}=" .env 2>/dev/null | cut -d '=' -f2-)
+    if [ "$(printf '%s\n' "${sha256_value}" | wc -l)" -ne 1 ]; then
+        echo "is set more than once in .env"
+    elif ! printf '%s' "${sha256_value}" | grep -Eq '^[0-9a-f]{64}$'; then
+        echo "must be the token's SHA-256 as 64 lower-case hex characters (see README.md, \"Bearer tokens\")"
+    elif [ "${sha256_value}" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ] \
+        || [ "${sha256_value}" = "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b" ]; then
+        echo "is the SHA-256 of an empty token; hash the token itself (see README.md, \"Bearer tokens\")"
+    fi
+}
+
+check_sha256_var() {
+    check_env_var "$1"
+    sha256_problem=$(sha256_var_problem "$1")
+    [ -z "${sha256_problem}" ] || die "'$1' ${sha256_problem}"
+}
+
 # Absolute path of this checkout, regardless of the caller's working directory -
 # systemd's EnvironmentFile= needs a real path, not one relative to wherever
 # this script happened to be invoked from.
@@ -36,8 +73,12 @@ cd "${repo_dir}"
 check_env_var CLOUDFLARE_EMAIL
 check_env_var CF_DNS_API_TOKEN
 check_env_var CLOUDFLARE_TUNNEL_TOKEN
-check_env_var MEMORY_DEV_TOKEN
-check_env_var MEMORY_NETADMIN_TOKEN
+refuse_plain_tokens
+check_sha256_var MEMORY_DEV_TOKEN_SHA256
+check_sha256_var MEMORY_NETADMIN_TOKEN_SHA256
+if grep -Eq "^MCP_FUNFAIR_AUTH_TOKEN_SHA256=." .env; then
+    check_sha256_var MCP_FUNFAIR_AUTH_TOKEN_SHA256
+fi
 check_env_var MEMORY_WIKI_USERS
 check_env_var LAN_IPV6_PREFIX
 # The admin-only middleware (Traefik dashboard, logs UI, VictoriaMetrics admin
@@ -80,16 +121,17 @@ chgrp traefik /etc/traefik || die "Failed to set group on /etc/traefik"
 chmod 750 /etc/traefik || die "Failed to set permissions on /etc/traefik"
 
 CLOUDFLARE_EMAIL=$(grep -E "^CLOUDFLARE_EMAIL=" .env | cut -d '=' -f2-)
-MEMORY_DEV_TOKEN=$(grep -E "^MEMORY_DEV_TOKEN=" .env | cut -d '=' -f2-)
-MEMORY_NETADMIN_TOKEN=$(grep -E "^MEMORY_NETADMIN_TOKEN=" .env | cut -d '=' -f2-)
+MEMORY_DEV_TOKEN_SHA256=$(grep -E "^MEMORY_DEV_TOKEN_SHA256=" .env | cut -d '=' -f2-)
+MEMORY_NETADMIN_TOKEN_SHA256=$(grep -E "^MEMORY_NETADMIN_TOKEN_SHA256=" .env | cut -d '=' -f2-)
 MEMORY_WIKI_USERS=$(grep -E "^MEMORY_WIKI_USERS=" .env | cut -d '=' -f2-)
-MCP_FUNFAIR_AUTH_TOKEN=$(grep -E "^MCP_FUNFAIR_AUTH_TOKEN=" .env | cut -d '=' -f2-)
+MCP_FUNFAIR_AUTH_TOKEN_SHA256=$(grep -E "^MCP_FUNFAIR_AUTH_TOKEN_SHA256=" .env | cut -d '=' -f2-)
 
-# MCP_FUNFAIR_AUTH_TOKEN is optional. Without it, the /mcp-funfair route gets a
-# random token no client knows, so it stays closed rather than open.
-if [ -z "${MCP_FUNFAIR_AUTH_TOKEN}" ]; then
-    MCP_FUNFAIR_AUTH_TOKEN=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
-    info "MCP_FUNFAIR_AUTH_TOKEN not set in .env - the /mcp-funfair route stays closed"
+# MCP_FUNFAIR_AUTH_TOKEN_SHA256 is optional. Without it, the /mcp-funfair
+# route gets 32 random bytes as its hash, which no known token hashes to, so
+# it stays closed rather than open.
+if [ -z "${MCP_FUNFAIR_AUTH_TOKEN_SHA256}" ]; then
+    MCP_FUNFAIR_AUTH_TOKEN_SHA256=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    info "MCP_FUNFAIR_AUTH_TOKEN_SHA256 not set in .env - the /mcp-funfair route stays closed"
 fi
 
 # LAN ranges, defined once: used for both the firewall rules (step 8) and the
@@ -145,16 +187,16 @@ fi
 rm -f "${rendered_traefik_yml}"
 
 # shellcheck disable=SC2016
-MEMORY_DEV_TOKEN="${MEMORY_DEV_TOKEN}" \
-MEMORY_NETADMIN_TOKEN="${MEMORY_NETADMIN_TOKEN}" MEMORY_WIKI_USERS="${MEMORY_WIKI_USERS}" \
-MCP_FUNFAIR_AUTH_TOKEN="${MCP_FUNFAIR_AUTH_TOKEN}" \
+MEMORY_DEV_TOKEN_SHA256="${MEMORY_DEV_TOKEN_SHA256}" \
+MEMORY_NETADMIN_TOKEN_SHA256="${MEMORY_NETADMIN_TOKEN_SHA256}" MEMORY_WIKI_USERS="${MEMORY_WIKI_USERS}" \
+MCP_FUNFAIR_AUTH_TOKEN_SHA256="${MCP_FUNFAIR_AUTH_TOKEN_SHA256}" \
 LAN_SOURCE_RANGES="${LAN_SOURCE_RANGES}" ADMIN_SOURCE_RANGES="${ADMIN_SOURCE_RANGES}" \
-envsubst '${MEMORY_DEV_TOKEN} ${MEMORY_NETADMIN_TOKEN} ${MEMORY_WIKI_USERS} ${MCP_FUNFAIR_AUTH_TOKEN} ${LAN_SOURCE_RANGES} ${ADMIN_SOURCE_RANGES}' \
+envsubst '${MEMORY_DEV_TOKEN_SHA256} ${MEMORY_NETADMIN_TOKEN_SHA256} ${MEMORY_WIKI_USERS} ${MCP_FUNFAIR_AUTH_TOKEN_SHA256} ${LAN_SOURCE_RANGES} ${ADMIN_SOURCE_RANGES}' \
     < dynamic_conf.template.yml > /etc/traefik/dynamic_conf.yml \
     || die "Failed to generate dynamic_conf.yml"
-# traefik (not root) reads this at runtime via the file provider, and it
-# carries the memory and Funfair MCP tokens, so it must be readable by traefik
-# but no one else.
+# traefik (not root) reads this at runtime via the file provider. It carries
+# the wiki's htpasswd line and the bearer token hashes (never the tokens), so
+# it is readable by traefik and no one else.
 chown traefik:traefik /etc/traefik/dynamic_conf.yml || die "Failed to set ownership on dynamic_conf.yml"
 chmod 600 /etc/traefik/dynamic_conf.yml || die "Failed to set permissions on dynamic_conf.yml"
 success "Traefik config generated"
@@ -172,11 +214,9 @@ chmod 600 /etc/traefik/acme.json || die "Failed to set permissions on acme.json"
 
 # 6. Point traefik.service at this checkout's .env for CF_DNS_API_TOKEN, and
 #    give it a real writable working directory. The packaged unit hardens
-#    with ProtectSystem=strict and only allow-lists ReadWritePaths=/etc/traefik/acme.json,
-#    but the traefik-api-token-middleware plugin also needs to write its own
-#    plugins-storage directory relative to the process's working directory -
-#    with no WorkingDirectory= set, that defaults to a read-only path and the
-#    plugin (and any middleware using it) fails to load.
+#    with ProtectSystem=strict and only allow-lists ReadWritePaths=/etc/traefik/acme.json.
+#    Traefik finds local plugins (plugins-local/src/<moduleName>) relative
+#    to its working directory, which is /var/lib/traefik.
 info "Configuring traefik.service environment..."
 mkdir -p /var/lib/traefik || die "Failed to create /var/lib/traefik"
 chown traefik:traefik /var/lib/traefik || die "Failed to set ownership on /var/lib/traefik"
@@ -192,6 +232,32 @@ if [ ! -f "${override_conf}" ] || ! cmp -s "${rendered_override}" "${override_co
     mark_restart traefik.service
 fi
 rm -f "${rendered_override}"
+
+# The bearer token check (#112) is this repository's own plugin, loaded by
+# traefik from source (experimental.localPlugins in traefik.yml), so nothing
+# is downloaded. Only the manifest, go.mod and the non-test sources are
+# installed, owned by root so traefik can read but not change them. Traefik
+# loads plugins at start-up, so a change restarts it.
+info "Installing the bearer-sha256 plugin..."
+plugin_src="${repo_dir}/plugins/bearersha256"
+plugin_dst=/var/lib/traefik/plugins-local/src/github.com/credfeto/credfeto-traefik/plugins/bearersha256
+rendered_plugin=$(mktemp -d) || die "Failed to create a temporary directory"
+for plugin_file in "${plugin_src}/.traefik.yml" "${plugin_src}/go.mod" "${plugin_src}"/*.go; do
+    case "${plugin_file}" in
+        *_test.go) continue ;;
+    esac
+    cp "${plugin_file}" "${rendered_plugin}/" || die "Failed to stage ${plugin_file}"
+done
+chmod -R u=rwX,go=rX "${rendered_plugin}" || die "Failed to set permissions on the staged plugin"
+if ! diff -r "${rendered_plugin}" "${plugin_dst}" > /dev/null 2>&1; then
+    rm -rf "${plugin_dst}" || die "Failed to remove the old plugin"
+    # umask 022 whatever root's is: traefik must be able to traverse them.
+    (umask 022 && mkdir -p "$(dirname "${plugin_dst}")") || die "Failed to create the plugin directory"
+    cp -R -p "${rendered_plugin}" "${plugin_dst}" || die "Failed to install the plugin"
+    chown -R root:root /var/lib/traefik/plugins-local || die "Failed to set ownership on the plugin"
+    mark_restart traefik.service
+fi
+rm -rf "${rendered_plugin}"
 
 # Sandbox drop-ins kept in this repository (systemd/<unit>.d/hardening.conf).
 # install_dropin <unit> copies the file only when it differs and prints 1 when
