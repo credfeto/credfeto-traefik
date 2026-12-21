@@ -527,16 +527,25 @@ allow_public_udp_port 52363
 firewall-cmd --reload || die "Failed to reload firewall"
 
 # 8b. fail2ban jail for repeated 401s (reads traefik's access log from the
-#     journal). Only installed where fail2ban is present; reloaded when the
-#     jail file changes.
+#     journal) and the repo's traefik-common filter it uses. Only installed
+#     where fail2ban is present; reloaded once when either file changes. The
+#     filter goes in first, as the jail refers to it.
 if command -v fail2ban-client > /dev/null 2>&1; then
+    fail2ban_changed=0
+    if ! cmp -s "${repo_dir}/fail2ban/traefik-common.conf" /etc/fail2ban/filter.d/traefik-common.conf; then
+        info "Installing fail2ban traefik-common filter..."
+        install -D -m 0644 "${repo_dir}/fail2ban/traefik-common.conf" /etc/fail2ban/filter.d/traefik-common.conf \
+            || die "Failed to install fail2ban filter"
+        fail2ban_changed=1
+    fi
     if ! cmp -s "${repo_dir}/fail2ban/traefik.local" /etc/fail2ban/jail.d/traefik.local; then
         info "Installing fail2ban traefik-auth jail..."
         install -D -m 0644 "${repo_dir}/fail2ban/traefik.local" /etc/fail2ban/jail.d/traefik.local \
             || die "Failed to install fail2ban jail"
-        if systemctl is-active --quiet fail2ban; then
-            fail2ban-client reload || die "Failed to reload fail2ban"
-        fi
+        fail2ban_changed=1
+    fi
+    if [ "${fail2ban_changed}" -eq 1 ] && systemctl is-active --quiet fail2ban; then
+        fail2ban-client reload || die "Failed to reload fail2ban"
     fi
 fi
 
