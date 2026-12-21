@@ -110,9 +110,9 @@ http:
       service: api@internal
       entryPoints:
         - web-general
+      # No authentication of its own, so admin sources only (#109).
       middlewares:
-        - internal-only
-      # No middleware for authentication now
+        - admin-only
 
     # API NuGet router
     api-nuget-router:
@@ -482,14 +482,28 @@ http:
         - monitoring-funfair-mcp-auth
         - monitoring-funfair-mcp-path
 
+    # VictoriaMetrics has no authentication: its admin, snapshot, internal and
+    # debug paths (series deletes, snapshots, pprof) are admin sources only.
+    # Everything else (writes, queries) stays on monitoring-router below.
+    monitoring-admin-router:
+      rule: "Host(`monitoring.markridgwell.com`) && (PathPrefix(`/api/v1/admin`)
+        || PathPrefix(`/snapshot`) || PathPrefix(`/internal`) || PathPrefix(`/debug`))"
+      priority: 100
+      service: monitoring-service
+      entryPoints:
+        - web-general
+      middlewares:
+        - admin-only
+
     monitoring-router:
       rule: "Host(`monitoring.markridgwell.com`)"
       service: monitoring-service
       entryPoints:
         - web-general
 
-    # VictoriaLogs (central logs) on the monitoring VM. LAN only: neither
-    # VictoriaLogs nor mcp-victorialogs has any authentication.
+    # VictoriaLogs (central logs) on the monitoring VM. Neither VictoriaLogs nor
+    # mcp-victorialogs has any authentication: the MCP path is LAN only, the
+    # logs UI and API admin sources only (#109).
     logs-mcp-router:
       rule: "Host(`logs.markridgwell.com`) && Path(`/mcp`)"
       service: logs-mcp-service
@@ -504,7 +518,7 @@ http:
       entryPoints:
         - web-general
       middlewares:
-        - internal-only
+        - admin-only
 
     # rotki (crypto portfolio tracker) on the Finance VLAN. LAN only: its API
     # has no brute-force protection on sign-in, so it must never be reachable
@@ -1200,6 +1214,11 @@ http:
     internal-only:
       ipAllowList:
         sourceRange: ${LAN_SOURCE_RANGES}
+
+    # ADMIN_SOURCE_RANGES from .env: the management and main LAN subnets.
+    admin-only:
+      ipAllowList:
+        sourceRange: ${ADMIN_SOURCE_RANGES}
 
     # Middleware for each header
     pacman-header:
