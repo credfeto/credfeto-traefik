@@ -1,0 +1,59 @@
+#!/bin/sh
+
+# Runs fail2ban-regex against sample Traefik journal lines and checks that
+# the traefik-common filter (next to this script) matches a 401 on a normal
+# router, ignores a 401 on github-api-router and does not match a 404.
+# Needs fail2ban-regex on PATH. Exits non-zero on the first wrong result.
+
+set -eu
+
+filter=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)/traefik-common.conf
+failures=0
+
+# check <description> <expected summary> <expected banned ip or ""> <line>
+check() {
+    description=$1
+    expected=$2
+    expected_ip=$3
+    line=$4
+
+    summary=$(fail2ban-regex "${line}" "${filter}" | grep '^Lines: ' || true)
+    ip=$(fail2ban-regex -o ip "${line}" "${filter}" || true)
+
+    if [ "${summary}" = "${expected}" ] && [ "${ip}" = "${expected_ip}" ]; then
+        echo "ok   ${description}: ${summary}${ip:+ (ip ${ip})}"
+    else
+        echo "FAIL ${description}"
+        echo "     expected: ${expected}${expected_ip:+ (ip ${expected_ip})}"
+        echo "     got:      ${summary}${ip:+ (ip ${ip})}"
+        failures=$((failures + 1))
+    fi
+}
+
+prefix='2026-12-19T15:46:24+00:00 proxy traefik[1234]:'
+
+check "401 on a normal router is matched" \
+    "Lines: 1 lines, 0 ignored, 1 matched, 0 missed" \
+    "192.0.2.10" \
+    "${prefix} 192.0.2.10 - - [19/Dec/2026:15:46:24 +0000] \"GET /api/ HTTP/2.0\" 401 17 \"-\" \"-\" 91782 \"homeassistant-router@file\" \"http://backend:8123\" 5ms"
+
+check "401 from an IPv6 client is matched" \
+    "Lines: 1 lines, 0 ignored, 1 matched, 0 missed" \
+    "2001:db8::10" \
+    "${prefix} 2001:db8::10 - - [19/Dec/2026:15:46:24 +0000] \"GET /login HTTP/2.0\" 401 17 \"-\" \"-\" 91785 \"grafana-router@file\" \"http://backend:3000\" 2ms"
+
+check "401 on github-api-router is ignored" \
+    "Lines: 1 lines, 1 ignored, 0 matched, 0 missed" \
+    "" \
+    "${prefix} 192.0.2.11 - - [19/Dec/2026:15:46:25 +0000] \"GET /repos/x HTTP/2.0\" 401 17 \"-\" \"-\" 91783 \"github-api-router@file\" \"http://backend:8080\" 5ms"
+
+check "404 is not matched" \
+    "Lines: 1 lines, 0 ignored, 0 matched, 1 missed" \
+    "" \
+    "${prefix} 192.0.2.12 - - [19/Dec/2026:15:46:26 +0000] \"GET /missing HTTP/2.0\" 404 19 \"-\" \"-\" 91784 \"homeassistant-router@file\" \"http://backend:8123\" 3ms"
+
+if [ "${failures}" -ne 0 ]; then
+    echo "${failures} check(s) failed"
+    exit 1
+fi
+echo "All fail2ban filter checks passed"

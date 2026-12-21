@@ -1,0 +1,46 @@
+---  # Runs fail2ban-regex against sample Traefik journal lines to check the traefik-common filter
+name: "Repo: Test fail2ban filter"
+on:
+  pull_request:
+    branches:
+      - "main"
+    paths:
+      - ".github/workflows/fail2ban-filter.yml"
+      - "fail2ban/**"
+  push:
+    branches:
+      - "main"
+    paths:
+      - ".github/workflows/fail2ban-filter.yml"
+      - "fail2ban/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{github.workflow}}-${{github.ref}}"
+  cancel-in-progress: true
+
+jobs:
+  fail2ban-filter:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: "Checkout Source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: "Install fail2ban"
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fail2ban
+          fail2ban-regex --version
+
+      - name: "Check the traefik-common filter"
+        shell: bash
+        run: ./fail2ban/check-filter
