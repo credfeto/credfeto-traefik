@@ -524,6 +524,18 @@ http:
       middlewares:
         - internal-only
 
+    # VictoriaLogs ingest (/insert/: journald upload from the Proxmox nodes and
+    # other log shippers) stays open to internal sources. The UI, /select/
+    # queries and the delete/admin paths stay on logs-router (admin only).
+    logs-ingest-router:
+      rule: "Host(`logs.markridgwell.com`) && PathPrefix(`/insert/`)"
+      priority: 100
+      service: logs-service
+      entryPoints:
+        - web-general
+      middlewares:
+        - internal-only
+
     logs-router:
       rule: "Host(`logs.markridgwell.com`)"
       service: logs-service

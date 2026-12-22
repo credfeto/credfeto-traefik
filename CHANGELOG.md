@@ -49,6 +49,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - edge-familiar.markridgwell.com route to the Familiar webhook listener (port 8083), internal only
 - scripts/new-token prints a new bearer token for a route and its .env SHA-256 hash line (#116)
 ### Fixed
+- Log ingest (`/insert/`) on `logs.markridgwell.com` allowed from internal sources again (#118)
 - fail2ban traefik-auth jail now matches journal lines, via the repo's traefik-common filter (#108)
 - Each proxy keeps only its static IPv6 address (networkd Token=), so the source is fixed (#104)
 - IPv6 to internal VLANs now leaves from the static address, so DNS IPv6 health checks pass (#100)
