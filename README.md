@@ -317,9 +317,9 @@ All services are accessible via HTTPS on port 443 with Let's Encrypt certificate
 
 ### Git / Workflow Services
 
-- `github-api.markridgwell.com` → `http://192.168.150.15:3000` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
-- `git-workflow.markridgwell.com` → `https://192.168.150.15:8081` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
-- `workflow-mcp.markridgwell.com` → `https://192.168.150.15:8091` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
+- `github-api.markridgwell.com` → `http://192.168.39.11:3000` and `http://192.168.39.12:3000` (git-01, git-02) (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
+- `git-workflow.markridgwell.com` → `https://192.168.38.10:8081` (dispatcher) (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
+- `workflow-mcp.markridgwell.com` → `https://192.168.39.11:8091` and `https://192.168.39.12:8091` (git-01, git-02) (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 
 ### Key Management
 
