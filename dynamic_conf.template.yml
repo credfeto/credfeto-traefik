@@ -722,11 +722,11 @@ http:
       loadBalancer:
         # No healthCheck: LaraPaper has no unauthenticated health endpoint known here.
         servers:
-          - url: "http://192.168.150.31:8080"
+          - url: "http://192.168.30.31:8080"
     trmnl-assets-service:
       loadBalancer:
         servers:
-          - url: "http://192.168.150.31:8081"
+          - url: "http://192.168.30.31:8081"
     familiar-service:
       loadBalancer:
         # No healthCheck: no unauthenticated health endpoint is known for this app.

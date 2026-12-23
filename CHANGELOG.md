@@ -73,6 +73,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - cloudflared sandbox reads its token as a systemd credential (it failed to start since #82)
 - update records pending restarts, so a failed cloudflared restart no longer skips traefik's
 ### Changed
+- trmnl and trmnl-assets backends move to 192.168.30.31 on the TRMNL VLAN (#120)
 - Home Assistant backend moves to its VLAN 35 address 192.168.35.8:8123 (#98)
 - Linux cache backends (pacman, flathub) moved to LinuxCaches VLAN 21: 192.168.210.200/201:7777
 - Dev cache backends (NuGet, npm, dotnet) moved to Caches VLAN 20: 192.168.200.100/101:5555
