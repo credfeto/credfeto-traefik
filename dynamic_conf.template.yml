@@ -622,15 +622,15 @@ http:
     memory-dev-service:
       loadBalancer:
         servers:
-          - url: "http://192.168.150.30:8101"
+          - url: "http://192.168.36.30:8101"
     memory-netadmin-service:
       loadBalancer:
         servers:
-          - url: "http://192.168.150.30:8102"
+          - url: "http://192.168.36.30:8102"
     memory-wiki-service:
       loadBalancer:
         servers:
-          - url: "http://192.168.150.30:8103"
+          - url: "http://192.168.36.30:8103"
 
     # Services for each router
     pacman-service:
@@ -683,7 +683,7 @@ http:
           interval: 30s
           timeout: 5s
         servers:
-          - url: "http://192.168.150.154:2283"
+          - url: "http://192.168.31.154:2283"
 
     homeassistant-service:
       loadBalancer:
@@ -709,14 +709,14 @@ http:
           # Port was 8080, which is actually Dozzle on this host - Audiobookshelf
           # itself is published on 13378 (docker-compose.yml: "13378:80", host:container;
           # no network_mode: host, so 80 is unreachable from outside the container).
-          - url: "http://192.168.150.16:13378"
+          - url: "http://192.168.31.16:13378"
 
     librisync-service:
       loadBalancer:
         # No healthCheck: one backend, and the container has its own Docker
         # HEALTHCHECK.
         servers:
-          - url: "http://192.168.150.16:8383"
+          - url: "http://192.168.31.16:8383"
 
     trmnl-service:
       loadBalancer:
@@ -745,7 +745,7 @@ http:
           interval: 30s
           timeout: 5s
         servers:
-          - url: "http://192.168.150.202:8081"
+          - url: "http://192.168.33.202:8081"
 
 
     defi-service:
@@ -1132,7 +1132,7 @@ http:
           interval: 30s
           timeout: 5s
         servers:
-          - url: "https://192.168.150.220:8081"
+          - url: "https://192.168.29.220:8081"
 
     monitoring-service:
       loadBalancer:

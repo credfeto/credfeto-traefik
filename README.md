@@ -313,7 +313,7 @@ All services are accessible via HTTPS on port 443 with Let's Encrypt certificate
 
 ### Docker Services
 
-- `docker-cache.markridgwell.com` → `http://192.168.150.202:8081` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
+- `docker-cache.markridgwell.com` → `http://192.168.33.202:8081` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 
 ### Git / Workflow Services
 
@@ -323,7 +323,7 @@ All services are accessible via HTTPS on port 443 with Let's Encrypt certificate
 
 ### Key Management
 
-- `keys.markridgwell.com` → `https://192.168.150.220:8081` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
+- `keys.markridgwell.com` → `https://192.168.29.220:8081` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 
 ### Monitoring
 
@@ -348,8 +348,8 @@ Port 457 is the Cloudflare Tunnel origin for `monitoring.markridgwell.com`, inte
 ### Home Automation
 
 - `homeassistant.markridgwell.com` → `http://192.168.35.8:8123` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
-- `audiobookshelf.markridgwell.com` → `http://192.168.150.16:13378` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
-- `librisync.markridgwell.com` → `http://192.168.150.16:8383` (LibriSync Server web UI and API; internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
+- `audiobookshelf.markridgwell.com` → `http://192.168.31.16:13378` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
+- `librisync.markridgwell.com` → `http://192.168.31.16:8383` (LibriSync Server web UI and API; internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 - `familiar.markridgwell.com` → `http://192.168.190.129:8081` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 - `edge-familiar.markridgwell.com` → `http://192.168.190.129:8083` (Familiar inbound webhooks, the edge listener; internal only via the `internal-only` middleware)
 - `trmnl.markridgwell.com` → `http://192.168.30.31:8080` (TRMNL server, internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
@@ -359,7 +359,7 @@ Port 457 is the Cloudflare Tunnel origin for `monitoring.markridgwell.com`, inte
 
 ### Media
 
-- `photos.markridgwell.com` → `http://192.168.150.154:2283` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
+- `photos.markridgwell.com` → `http://192.168.31.154:2283` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 
 ### Finance
 
@@ -382,9 +382,9 @@ Port 457 is the Cloudflare Tunnel origin for `monitoring.markridgwell.com`, inte
 ### AI Services
 
 - `ollama.markridgwell.com` → `https://192.168.150.10:5555`, `https://192.168.150.20:5555` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
-- `memory.markridgwell.com/dev` → `http://192.168.150.30:8101` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel; bearer token required)
-- `memory.markridgwell.com/netadmin` → `http://192.168.150.30:8102` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel; bearer token required)
-- `wiki.markridgwell.com` → `http://192.168.150.30:8103` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel; basic auth required)
+- `memory.markridgwell.com/dev` → `http://192.168.36.30:8101` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel; bearer token required)
+- `memory.markridgwell.com/netadmin` → `http://192.168.36.30:8102` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel; bearer token required)
+- `wiki.markridgwell.com` → `http://192.168.36.30:8103` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel; basic auth required)
 
 #### AI Memory: per-space bearer tokens and wiki basic auth
 
