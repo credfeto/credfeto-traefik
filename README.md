@@ -352,8 +352,8 @@ Port 457 is the Cloudflare Tunnel origin for `monitoring.markridgwell.com`, inte
 - `librisync.markridgwell.com` → `http://192.168.150.16:8383` (LibriSync Server web UI and API; internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 - `familiar.markridgwell.com` → `http://192.168.190.129:8081` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 - `edge-familiar.markridgwell.com` → `http://192.168.190.129:8083` (Familiar inbound webhooks, the edge listener; internal only via the `internal-only` middleware)
-- `trmnl.markridgwell.com` → `http://192.168.150.31:8080` (TRMNL server, internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
-- `trmnl-assets.markridgwell.com` → `http://192.168.150.31:8081` (local TRMNL framework assets, internal only)
+- `trmnl.markridgwell.com` → `http://192.168.30.31:8080` (TRMNL server, internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
+- `trmnl-assets.markridgwell.com` → `http://192.168.30.31:8081` (local TRMNL framework assets, internal only)
 - `defi.markridgwell.com` → `https://192.168.150.12`, also available on port **447** (HTTP direct)
 - `cctv.markridgwell.com` → `https://192.168.60.180` (internal only via the `internal-only` middleware; not reachable through Cloudflare Tunnel)
 
