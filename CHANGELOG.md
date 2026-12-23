@@ -73,6 +73,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - cloudflared sandbox reads its token as a systemd credential (it failed to start since #82)
 - update records pending restarts, so a failed cloudflared restart no longer skips traefik's
 ### Changed
+- github-api, workflow-mcp and git-workflow backends move to git-01/git-02 and dispatcher (#124)
 - Backends for keys, Immich, Audiobookshelf, LibriSync, docker-cache and memory leave VLAN 3 (#122)
 - trmnl and trmnl-assets backends move to 192.168.30.31 on the TRMNL VLAN (#120)
 - Home Assistant backend moves to its VLAN 35 address 192.168.35.8:8123 (#98)
